@@ -21,7 +21,7 @@
     "fflate": "0.8.3",
     "lucide-react": "1.31.0",
     "next": "16.4.6",
-    "onnxruntime-web": "1.24.3",
+    "onnxruntime-web": "1.31.1",
     "pdfjs-dist": "6.5.438",
     "phonemizer": "1.2.1",
     "react": "19.3.1",
