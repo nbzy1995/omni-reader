@@ -231,7 +231,9 @@ async function database(): Promise<IDBDatabase> {
       };
       request.onblocked = () => {
         settled = true;
-        reject(new Error('Close another Cadence tab to finish opening prepared audio storage.'));
+        reject(
+          new Error('Close another Omni Reader tab to finish opening prepared audio storage.'),
+        );
       };
     });
     connection = opening;

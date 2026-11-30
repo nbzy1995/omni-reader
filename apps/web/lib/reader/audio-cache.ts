@@ -96,7 +96,7 @@ function openDatabase(): Promise<IDBDatabase> {
           settled = true;
           reject(
             new Error(
-              'Prepared audio storage is waiting for another reader tab. Close other Cadence tabs, then retry.',
+              'Prepared audio storage is waiting for another reader tab. Close other Omni Reader tabs, then retry.',
             ),
           );
         }

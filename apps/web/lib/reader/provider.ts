@@ -186,7 +186,7 @@ export async function synthesize(
     throw new Error(
       endpoint.startsWith('/')
         ? 'Cannot reach the hosted voice. Try again.'
-        : 'Cannot reach the local voice server. Start the Cadence bridge, allow this site in CADENCE_ALLOWED_ORIGINS, and allow local-network access if your browser asks. You can also run the reader on localhost.',
+        : 'Cannot reach the local voice server. Start the Omni Reader bridge, allow this site in CADENCE_ALLOWED_ORIGINS, and allow local-network access if your browser asks. You can also run the reader on localhost.',
     );
   }
   if (!response.ok) {

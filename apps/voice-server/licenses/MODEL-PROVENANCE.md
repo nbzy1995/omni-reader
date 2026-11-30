@@ -22,5 +22,5 @@ in `apps/web/lib/reader/browser-phonemes.ts`, and bundled at build time.
 From the repository root, reproduce the assets with:
 
 ```sh
-npm run setup:models --workspace=@cadence/voice-server
+npm run setup:models --workspace=@omni-reader/voice-server
 ```

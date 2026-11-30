@@ -8,7 +8,7 @@ If private reporting is unavailable, open an issue requesting a private contact 
 
 ## Scope
 
-Cadence is under active development. Fixes are developed against `main`; there is no maintained release series or response-time commitment yet.
+Omni Reader is under active development. Fixes are developed against `main`; there is no maintained release series or response-time commitment yet.
 
 Relevant boundaries include document and article parsing, browser storage, model downloads, the native companion's process and filesystem access, and hosted speech credentials. Source and test review do not constitute an independent security audit.
 
@@ -20,4 +20,4 @@ The optional Node voice service and hosted web routes require deployment configu
 
 Article import performs outbound server requests. Its URL, redirect, size, and public-address checks are application defenses; enforce appropriate network egress restrictions in a public deployment as well.
 
-For data flow and deletion controls, see [models and storage](docs/user/models.md). For the supported local setup, see [development](docs/operations/development.md).
+For data flow and deletion controls, see [Architecture](docs/architecture.md). For the supported local setup, see [Contributing](CONTRIBUTING.md).

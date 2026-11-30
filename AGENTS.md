@@ -1,6 +1,6 @@
-# Working on Cadence
+# Working on Omni Reader
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and the relevant guide in [docs](docs/README.md) before changing behavior.
+Read [CONTRIBUTING.md](CONTRIBUTING.md), [Architecture](docs/architecture.md), and the relevant scenarios in [Testing](docs/testing.md) before changing behavior.
 
 ## Boundaries
 
@@ -20,12 +20,12 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) and the relevant guide in [docs](docs/RE
 
 ## Verification
 
-Use focused tests that would expose the changed behavior. Run the documented root checks before handing off; report failed or unavailable checks explicitly. Do not add tests that merely reproduce implementation details or static copy.
+Use focused tests that would expose the changed behavior. Run the checks required for the change in [CONTRIBUTING.md](CONTRIBUTING.md); report failed or unavailable checks explicitly. Do not add tests that merely reproduce implementation details or static copy.
 
-For model or playback performance, follow [the verification guide](docs/operations/verification.md). Record fresh inference separately from prepared replay, and keep the model selection fixed. Zero underflows over a short clip does not establish uninterrupted chapter playback. Never describe an acceptance requirement as met without the corresponding observation.
+For model or playback performance, follow [Testing](docs/testing.md). Record fresh inference separately from prepared replay, and keep the model selection fixed. Zero underflows over a short clip does not establish uninterrupted chapter playback. Never describe an acceptance requirement as met without the corresponding observation.
 
 ## Documentation and handoff
 
-Keep the README brief. User guides explain tasks, internal docs explain durable decisions, and operations docs explain reproducible procedures. Rewrite outdated text instead of appending a retrospective. Put implementation plans and temporary research outside the repository.
+Keep the README brief and all documentation directed at developers. Use CONTRIBUTING for setup and workflow, architecture for implemented components and data flow, and testing for procedures, evidence, and limitations. Keep the two docs files flat; do not add a separate user guide or duplicate index. Rewrite outdated text instead of appending a retrospective. Put implementation plans and temporary research outside the repository.
 
 In a handoff, state what changed, why, what was checked, and what remains unverified. Link to files or review evidence. Do not expose private books, generated private speech, personal deployment identifiers, credentials, or machine-specific paths.

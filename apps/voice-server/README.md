@@ -10,7 +10,7 @@ Install the repository's npm workspaces, then explicitly download the model:
 
 ```sh
 npm ci
-npm run setup:models --workspace=@cadence/voice-server
+npm run setup:models --workspace=@omni-reader/voice-server
 ```
 
 The downloader checks the pinned model, voice-pack, and tokenizer byte lengths and
@@ -27,7 +27,7 @@ node --env-file=.env server.mjs
 ```
 
 Alternatively, set environment variables in the process manager and use
-`npm run start --workspace=@cadence/voice-server` from the root. The service binds
+`npm run start --workspace=@omni-reader/voice-server` from the root. The service binds
 to `127.0.0.1:8766` by default. Set `PORT` or `CADENCE_BIND_HOST` explicitly if needed.
 
 ## Connect the reader
@@ -75,8 +75,8 @@ being fast enough to keep the reader's buffer supplied.
 ## Tests and measurements
 
 ```sh
-npm run test --workspace=@cadence/voice-server
-npm run benchmark --workspace=@cadence/voice-server
+npm run test --workspace=@omni-reader/voice-server
+npm run benchmark --workspace=@omni-reader/voice-server
 ```
 
 Handler tests use a fake engine and do not need model weights. The benchmark runs

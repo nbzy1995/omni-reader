@@ -52,7 +52,7 @@ function open(): Promise<IDBDatabase> {
     };
     request.onblocked = () => {
       finished = true;
-      reject(new Error('Close other Cadence tabs to update local storage.'));
+      reject(new Error('Close other Omni Reader tabs to update local storage.'));
     };
   });
   connection = pending;

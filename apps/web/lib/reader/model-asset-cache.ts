@@ -61,7 +61,7 @@ async function database() {
       };
       request.onblocked = () => {
         settled = true;
-        reject(new Error('Close another Cadence tab to update model storage.'));
+        reject(new Error('Close another Omni Reader tab to update model storage.'));
       };
     });
     connection = opening;

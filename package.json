@@ -1,5 +1,5 @@
 {
-  "name": "cadence-reader",
+  "name": "omni-reader",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
@@ -14,17 +14,17 @@
     "apps/voice-server"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace @cadence/web",
-    "build": "npm run build --workspace @cadence/web && npm run build --workspace @cadence/voice-server",
-    "start": "npm run start --workspace @cadence/web",
-    "assets": "npm run assets --workspace @cadence/web",
+    "dev": "npm run dev --workspace @omni-reader/web",
+    "build": "npm run build --workspace @omni-reader/web && npm run build --workspace @omni-reader/voice-server",
+    "start": "npm run start --workspace @omni-reader/web",
+    "assets": "npm run assets --workspace @omni-reader/web",
     "setup": "npm run setup:models && npm run setup:samples",
     "setup:models": "python3 apps/web/scripts/fetch-browser-voices.py",
     "setup:frontend": "python3 apps/web/scripts/fetch-browser-voices.py --frontend-only",
     "setup:samples": "python3 apps/web/scripts/fetch-sample-epub.py",
     "test": "npm run test --workspaces --if-present",
     "test:companion": "python3 -B -m unittest discover -s apps/companion/tests -p 'test_*.py' -v",
-    "typecheck": "npm run typecheck --workspace @cadence/web",
+    "typecheck": "npm run typecheck --workspace @omni-reader/web",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run format:check && npm run typecheck && npm test && npm run test:companion && npm run build"
@@ -39,5 +39,9 @@
     "satori": {
       "fflate": "0.7.5"
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nbzy1995/omni-reader.git"
   }
 }

@@ -1192,7 +1192,7 @@ export default function ReaderApp() {
             <i />
           </span>
           <span>
-            cadence<span className="brand-dot">.</span>
+            Omni Reader<span className="brand-dot">.</span>
           </span>
         </div>
         <button

@@ -55,7 +55,7 @@ substitute another model, device, or precision to reduce resource use.
 
 The current manager has no idle-unload policy or disk quota. Model memory needs and
 inference speed depend on the selected model and device; continuous playback is
-not guaranteed for fresh generation. See [current status](https://github.com/nbzy1995/cadence-reader/blob/main/docs/operations/verification.md)
+not guaranteed for fresh generation. See [current status](https://github.com/nbzy1995/omni-reader/blob/main/docs/testing.md)
 for the reader's remaining performance work.
 
 ## Configuration
@@ -84,7 +84,7 @@ at the direct-package level; this is not a fully hashed transitive Python lockfi
 ## Verify
 
 The lifecycle tests are included in the
-[Git repository](https://github.com/nbzy1995/cadence-reader), not in the companion
+[Git repository](https://github.com/nbzy1995/omni-reader), not in the companion
 download. From the repository root, with the lightweight dependencies installed:
 
 ```sh

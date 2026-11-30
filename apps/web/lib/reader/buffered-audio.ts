@@ -149,7 +149,7 @@ export class BufferedAudio {
             .webkitAudioContext;
         if (!Ctor)
           throw new Error(
-            'This browser does not support buffered audio. Open Cadence in a current Safari, Chrome, Firefox, or Edge browser.',
+            'This browser does not support buffered audio. Open Omni Reader in a current Safari, Chrome, Firefox, or Edge browser.',
           );
         return new Ctor({ latencyHint: 'interactive' });
       });

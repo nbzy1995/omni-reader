@@ -126,7 +126,7 @@ export function PlaybackEvidence({
     );
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'cadence-playback-observations.json';
+    a.download = 'omni-reader-playback-observations.json';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -153,7 +153,7 @@ export function PlaybackEvidence({
       {clip && (
         <>
           <audio controls src={clip} />
-          <a href={clip} download="cadence-player-output.webm">
+          <a href={clip} download="omni-reader-player-output.webm">
             Download recording
           </a>
         </>

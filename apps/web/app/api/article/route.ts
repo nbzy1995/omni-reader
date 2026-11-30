@@ -113,7 +113,7 @@ export async function POST(request: Request): Promise<Response> {
           redirect: 'manual',
           headers: {
             Accept: 'text/html,application/xhtml+xml',
-            'User-Agent': 'CadenceReader/0.1 (user-requested article import)',
+            'User-Agent': 'OmniReader/0.1 (user-requested article import)',
           },
           signal: controller.signal,
         },
