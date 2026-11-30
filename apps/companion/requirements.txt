@@ -1,4 +1,4 @@
 # Lightweight companion bootstrap only. Model dependencies go into managed venvs.
-fastapi==0.141.1
+fastapi==0.165.0
 uvicorn==0.52.1
 httpx==0.28.1
