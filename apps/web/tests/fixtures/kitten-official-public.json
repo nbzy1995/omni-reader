@@ -1,0 +1,75 @@
+[
+  {
+    "text": "Chapter 1   Introduction",
+    "normalized": "Chapter one Introduction",
+    "phonemes": "ʧˈæptəɹ wˈʌn ˌɪntɹədˈʌkʃən",
+    "fallback": [],
+    "skipped": [],
+    "dropped": []
+  },
+  {
+    "text": "Hello, world! This is a fresh sentence.",
+    "normalized": "Hello, world! This is a fresh sentence.",
+    "phonemes": "həlˈO, wˈɜɹld! ðˌɪs ɪz ɐ fɹˈɛʃ sˈɛntᵊns.",
+    "fallback": [],
+    "skipped": [],
+    "dropped": []
+  },
+  {
+    "text": "Kevin and Søren met on Tuesday.",
+    "normalized": "Kevin and Søren met on Tuesday.",
+    "phonemes": "kˈɛvən ænd sˈɔɹən mˈɛt ˌɔn tˈuzdˌA.",
+    "fallback": [
+      ["Søren", "sˈɔɹən", "BART"],
+      ["Kevin", "kˈɛvən", "CMUdict"]
+    ],
+    "skipped": [],
+    "dropped": []
+  },
+  {
+    "text": "Dr. Smith paid $5.99 at 3:45pm.",
+    "normalized": "Doctor Smith paid five dollars and ninety-nine cents at three forty-five PM.",
+    "phonemes": "dˈɑktəɹ smˈɪθ pˈAd fˈIv dˈɑləɹz ænd nˈIndinˌIn sˈɛnts æt θɹˈi fˌɔɹTifˈIv pˌiˈɛm.",
+    "fallback": [],
+    "skipped": [],
+    "dropped": []
+  },
+  {
+    "text": "Zoobazquix ate a sandwich.",
+    "normalized": "Zoobazquix ate a sandwich.",
+    "phonemes": "zubˈæzkskwˌɪks ˈAt ɐ sˈændwˌɪʧ.",
+    "fallback": [["Zoobazquix", "zubˈæzkskwˌɪks", "BART"]],
+    "skipped": [],
+    "dropped": []
+  },
+  {
+    "text": "A book—another book.",
+    "normalized": "A book - another book.",
+    "phonemes": "ɐ bˈʊk — ənˈʌðəɹ bˈʊk.",
+    "fallback": [],
+    "skipped": [],
+    "dropped": []
+  },
+  {
+    "text": "Foa, Ph.D., received a prize.",
+    "normalized": "Foa, Ph. D., received a prize.",
+    "phonemes": "fˈOə, fˌi dˈi, ɹəsˈivd ɐ pɹˈIz.",
+    "fallback": [
+      ["Ph.", "fˌi", "BART"],
+      ["Foa", "fˈOə", "BART"]
+    ],
+    "skipped": [],
+    "dropped": []
+  },
+  {
+    "text": "Paul uses Anafranil®.",
+    "normalized": "Paul uses Anafranil®.",
+    "phonemes": "pˈɔl jˈuzᵻz ənˈæfɹənˌɪl.",
+    "fallback": [
+      ["Anafranil®", "ənˈæfɹənˌɪl", "CMUdict"],
+      ["Paul", "pˈɔl", "CMUdict"]
+    ],
+    "skipped": ["®"],
+    "dropped": []
+  }
+]

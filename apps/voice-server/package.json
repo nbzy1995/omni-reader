@@ -1,0 +1,26 @@
+{
+  "name": "@cadence/voice-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "prestart": "npm run build",
+    "start": "node server.mjs",
+    "pretest": "npm run build",
+    "test": "node --test tests/*.test.mjs",
+    "prebenchmark": "npm run build",
+    "benchmark": "node scripts/benchmark.mjs",
+    "setup:models": "node scripts/download-assets.mjs",
+    "build": "node scripts/build-frontend.mjs"
+  },
+  "dependencies": {
+    "onnxruntime-node": "1.31.1",
+    "phonemizer": "1.2.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

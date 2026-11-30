@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a reproducible problem with reading, playback, or model management.
+title: ''
+body:
+  - type: markdown
+    attributes:
+      value: 'Use a public or minimal sample. Do not attach private books, credentials, or private narration. For vulnerabilities, follow SECURITY.md.'
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Include the document format, source location, and actions needed to reproduce the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Commit/version, device and OS, browser, model, runtime, voice, precision, and playback speed. State whether the model and audio were fresh or cached.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Attach shareable screenshots, recordings, error messages, or observation exports. For buffering, include startup time, underflow count, and the duration actually heard.

@@ -1,0 +1,23 @@
+name: Feature request
+description: Describe a reading or listening task Cadence should support.
+title: ''
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Reading or listening task
+      description: What are you trying to do, and what prevents it today?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired behavior
+      description: Describe the expected interaction and how you would recognize success.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Relevant document formats, models, devices, or existing requirements. Avoid private book contents.

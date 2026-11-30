@@ -1,0 +1,16 @@
+misaki-js
+Copyright 2026 Crealika
+
+This product is a JavaScript port of misaki (https://github.com/hexgrad/misaki), Copyright hexgrad,
+licensed under the Apache License, Version 2.0. The files src/g2p.js and src/lexicon.js follow misaki/en.py
+(commit fba1236, version 0.9.4) rule for rule; they were rewritten in JavaScript, and the [text](/phonemes/) markup
+of misaki was left out.
+
+Changes and additions relative to misaki:
+- src/bart.js runs the BART fallback in plain JavaScript and does not cut the output at 20 tokens;
+- src/tokenizer.js reimplements the spaCy tokenizer algorithm (MIT, Copyright ExplosionAI GmbH) on exported rules;
+- src/tagger.js and data/tagger.json replace spaCy's tagger with an averaged perceptron trained here;
+- src/normalize.js spells out times, ratios, addresses, fractions, St./Mt./Ft. and unspaced dashes;
+- src/num2words-en.js is an independent implementation of the num2words output that misaki uses.
+
+Data files and their licenses are listed in THIRD_PARTY_NOTICES.md.

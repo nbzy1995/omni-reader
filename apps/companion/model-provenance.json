@@ -1,0 +1,78 @@
+{
+  "verifiedAt": "2026-11-29T03:39:54.019785+00:00",
+  "scope": "Public repository/package metadata only. No model weights were downloaded and no fresh model installation is claimed.",
+  "models": [
+    {
+      "repository": "hexgrad/Kokoro-82M",
+      "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+      "sourceUrl": "https://huggingface.co/api/models/hexgrad/Kokoro-82M/revision/f3ff3571791e39611d31c381e3a41a3af07b4987",
+      "verified": true,
+      "filesListed": 72
+    },
+    {
+      "repository": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+      "revision": "85e237c12c027371202489a0ec509ded67b5e4b5",
+      "sourceUrl": "https://huggingface.co/api/models/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice/revision/85e237c12c027371202489a0ec509ded67b5e4b5",
+      "verified": true,
+      "filesListed": 13
+    },
+    {
+      "repository": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+      "revision": "0c0e3051f131929182e2c023b9537f8b1c68adfe",
+      "sourceUrl": "https://huggingface.co/api/models/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice/revision/0c0e3051f131929182e2c023b9537f8b1c68adfe",
+      "verified": true,
+      "filesListed": 13
+    },
+    {
+      "repository": "Qwen/Qwen3-ForcedAligner-0.6B",
+      "revision": "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
+      "sourceUrl": "https://huggingface.co/api/models/Qwen/Qwen3-ForcedAligner-0.6B/revision/c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
+      "verified": true,
+      "filesListed": 10
+    }
+  ],
+  "packages": [
+    {
+      "package": "torch",
+      "version": "2.9.1",
+      "sourceUrl": "https://pypi.org/pypi/torch/2.9.1/json",
+      "requiresPython": ">=3.10"
+    },
+    {
+      "package": "fastapi",
+      "version": "0.141.1",
+      "sourceUrl": "https://pypi.org/pypi/fastapi/0.141.1/json",
+      "requiresPython": ">=3.10"
+    },
+    {
+      "package": "uvicorn",
+      "version": "0.52.1",
+      "sourceUrl": "https://pypi.org/pypi/uvicorn/0.52.1/json",
+      "requiresPython": ">=3.10"
+    },
+    {
+      "package": "kokoro",
+      "version": "0.9.4",
+      "sourceUrl": "https://pypi.org/pypi/kokoro/0.9.4/json",
+      "requiresPython": "<3.13,>=3.10"
+    },
+    {
+      "package": "qwen-tts",
+      "version": "0.1.1",
+      "sourceUrl": "https://pypi.org/pypi/qwen-tts/0.1.1/json",
+      "requiresPython": ">=3.9"
+    },
+    {
+      "package": "qwen-asr",
+      "version": "0.0.6",
+      "sourceUrl": "https://pypi.org/pypi/qwen-asr/0.0.6/json",
+      "requiresPython": ">=3.9"
+    },
+    {
+      "package": "spacy",
+      "version": "3.8.7",
+      "sourceUrl": "https://pypi.org/pypi/spacy/3.8.7/json",
+      "requiresPython": "<3.14,>=3.9"
+    }
+  ]
+}

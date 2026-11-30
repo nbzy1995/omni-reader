@@ -1,0 +1,10 @@
+# The model manager always installs this into its separate aligner environment.
+-r requirements.txt
+numpy==2.2.6
+soundfile==0.13.1
+torch==2.9.1
+torchaudio==2.9.1
+transformers==4.57.6
+accelerate==1.12.0
+huggingface-hub==0.36.0
+qwen-asr==0.0.6

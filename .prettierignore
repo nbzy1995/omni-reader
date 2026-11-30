@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.next/
+.vinext/
+.vite/
+*.tsbuildinfo
+package-lock.json
+REQUIREMENTS.md
+apps/web/lib/reader/vendor/
+apps/web/assets/models/
+apps/web/public/models/
+apps/web/public/notices/
+apps/web/public/voice-runtime/
+apps/web/public/downloads/
+apps/web/public/pdf.worker.min.mjs
+apps/web/public/samples/
+apps/voice-server/generated/
+apps/voice-server/licenses/
+apps/voice-server/assets/
+
+# Vinext generates framework and route types.
+apps/web/next-env.d.ts

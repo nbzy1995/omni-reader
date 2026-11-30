@@ -1,0 +1,8 @@
+.venv
+.aligner-venv
+__pycache__/
+*.pyc
+
+.model-cache
+.managed-models/
+.test-models/
