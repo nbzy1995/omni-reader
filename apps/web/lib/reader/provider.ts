@@ -1,4 +1,5 @@
 import type { NarrationAudio, WordTiming } from './types';
+import { validPassageFallback, validateVerifiedPassage } from './verified-passage';
 
 export interface ProviderSettings {
   endpoint: string;
@@ -154,10 +155,7 @@ export async function synthesize(
   signal?: AbortSignal,
 ): Promise<NarrationAudio> {
   const endpoint = settings.endpoint.trim().replace(/\/$/, '');
-  if (!endpoint)
-    throw new Error(
-      'Enter the local bridge address in Voice settings. The default is http://127.0.0.1:8765.',
-    );
+  if (!endpoint) throw new Error('Enter the local companion address in Runtime settings.');
   let response: Response;
   try {
     if (selectedWarmup?.key === providerKey(settings)) {
@@ -242,20 +240,34 @@ export async function synthesize(
     lastCharacter = item.charStart;
     timings.push(item);
   }
+  if (
+    body.timing === 'verified-passage' &&
+    (body.sourceText !== text ||
+      timings.length ||
+      !validPassageFallback(body.passageFallback, text.length))
+  )
+    throw new Error('The voice server did not verify the complete source for passage playback.');
   const timing =
-    timings.length && (body.timing === 'model' || body.timing === 'forced-alignment')
-      ? body.timing
-      : 'none';
-  return {
+    body.timing === 'verified-passage'
+      ? 'verified-passage'
+      : timings.length && (body.timing === 'model' || body.timing === 'forced-alignment')
+        ? body.timing
+        : 'none';
+  const result: NarrationAudio = {
     audio: new Blob([bytes], {
       type: typeof body.mimeType === 'string' ? body.mimeType : 'audio/wav',
     }),
     duration: body.duration,
     timings,
     timing,
+    ...(validPassageFallback(body.passageFallback, text.length) && timing === 'verified-passage'
+      ? { passageFallback: body.passageFallback }
+      : {}),
     model: typeof body.model === 'string' ? body.model : settings.model,
     ...(typeof body.synthesisIdentity === 'string' && body.synthesisIdentity.trim()
       ? { synthesisIdentity: body.synthesisIdentity }
       : {}),
   };
+  await validateVerifiedPassage(result, text);
+  return result;
 }

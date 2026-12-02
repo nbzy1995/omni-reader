@@ -1,6 +1,7 @@
 /** Controlled wall/audio clocks, real IndexedDB records and small PCM fixtures.
  * No model performance, browser scheduling or audible-quality claims. */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { IDBFactory, IDBDatabase } from 'fake-indexeddb';
 import { ReaderPlayback } from '../lib/reader/playback.ts';
@@ -70,7 +71,10 @@ function wavResponse(text, secondsPerWord) {
   });
 }
 
-function simulation(t, { generation = () => 0.1, secondsPerWord = 0.5, render = false } = {}) {
+function simulation(
+  t,
+  { generation = () => 0.1, secondsPerWord = 0.5, render = false, response = wavResponse } = {},
+) {
   let now = 0,
     id = 0,
     inFlight = 0,
@@ -245,7 +249,7 @@ function simulation(t, { generation = () => 0.1, secondsPerWord = 0.5, render = 
           if (finish()) {
             request.completed = true;
             request.end = now;
-            resolve(wavResponse(text, secondsPerWord));
+            resolve(response(text, secondsPerWord));
           }
         },
         generation(words, requests.length - 1) * 1000,
@@ -561,7 +565,7 @@ await test('slow direct inference reports Buffering and resumes the exact source
   const heldWord = sim.player.state.word,
     heldElapsed = sim.player.state.chapterElapsed;
   assert.equal(sim.player.state.timing, 'Buffering…');
-  await sim.advance(5);
+  await sim.advance(1);
   assert.equal(sim.player.state.status, 'loading');
   assert.equal(
     sim.player.state.word,
@@ -582,4 +586,127 @@ await test('slow direct inference reports Buffering and resumes the exact source
   assert.ok(sim.player.state.underflows > 0);
   assert.equal(sim.maxInFlight(), 1);
   assertSourceAndSamples(sim, document);
+});
+
+await test('measured refill budgeting avoids the short-first-phrase underrun for an RTF 0.8 producer', async (t) => {
+  const document = source(180);
+  const sim = simulation(t, { generation: (words) => words * 0.4, render: true });
+  await sim.start(document, { prepared: false });
+  assert.ok(sim.requests[0].words <= 16);
+  await sim.until(() => sim.player.state.status === 'ended');
+  assert.equal(sim.player.state.underflows, 0);
+  assert.ok(sim.requests[1].words < 16, 'the second request fits the measured first reserve');
+  assert.equal(sim.maxInFlight(), 1);
+  assert.ok(sim.peakDecodedSeconds() <= 42);
+  assertContiguous(firedNodes(sim));
+  assertSourceAndSamples(sim, document);
+});
+
+async function verifiedResponse(text, secondsPerWord) {
+  const body = await wavResponse(text, secondsPerWord).json();
+  const hash = (data) => createHash('sha256').update(data).digest('hex');
+  body.timing = 'verified-passage';
+  body.timings = [];
+  body.passageFallback = {
+    reason: 'word-alignment-unavailable',
+    granularity: 'passage',
+    charStart: 0,
+    charEnd: text.length,
+    verification: {
+      method: 'independent-unprompted-asr-lexical-agreement',
+      sourcePromptUsed: false,
+      completeLexicalAgreement: true,
+      sourceSha256: hash(text),
+      audioSha256: hash(Buffer.from(body.audioBase64, 'base64')),
+      pcmFloat32Sha256: 'e'.repeat(64),
+      wordCount: [...text.matchAll(/\S+/gu)].length,
+    },
+  };
+  return Response.json(body);
+}
+
+test('verified passage replay uses real audio time with a fixed source anchor and regenerates an exact-source interior seek without replacing saved audio', async (t) => {
+  const sim = simulation(t, { response: verifiedResponse, render: true });
+  const document = source(44);
+  await sim.start(document);
+  const chapter = [...sim.player.prepared.values()][0],
+    original = structuredClone(chapter.parts);
+  const generated = sim.requests.length;
+  assert.equal(generated, 1);
+  assert.equal(sim.player.state.timingGranularity, 'passage');
+  assert.equal(sim.player.state.timing, 'Passage audio · no word timing');
+  assert.equal(sim.player.canPlayPrepared(0), true);
+  assert.equal(sim.player.canPlayPrepared(5), false, 'no cached exact word-start claim');
+  assert.equal(sim.player.chapterTimeAtWord(5), undefined, 'no estimated prefix duration');
+  await sim.advance(4);
+  assert.equal(sim.player.state.word, 0, 'passage audio never animates fake word boundaries');
+  sim.player.skip(5);
+  assert.ok(sim.player.state.elapsed >= 8.9);
+  assert.equal(sim.player.state.word, 0);
+  assert.equal(sim.requests.length, generated, 'decoded audio-time seek does not synthesize');
+  sim.player.seek(5, true);
+  assert.equal(sim.player.state.word, 5);
+  assert.equal(sim.player.state.status, 'loading');
+  await sim.until(() => sim.player.state.status === 'playing');
+  assert.ok(sim.requests[generated].text.startsWith('word5  word6'));
+  assert.equal(sim.player.state.word, 5);
+  assert.equal(sim.player.state.timingGranularity, 'passage');
+  assert.deepEqual(
+    [...sim.player.prepared.values()][0].parts,
+    original,
+    'exact-source overlay retains original saved passage',
+  );
+  assert.equal(sim.maxInFlight(), 1, 'seek and background preparation share one inference queue');
+});
+
+test('unverified interior seek fails closed at the selected word and explicit retry preserves both source and saved audio', async (t) => {
+  let omit = false;
+  const sim = simulation(t, {
+    generation: () => 1,
+    render: true,
+    response: async (text, seconds) => {
+      const response = await verifiedResponse(text, seconds);
+      if (!omit) return response;
+      const body = await response.json();
+      body.passageFallback.verification.completeLexicalAgreement = false;
+      return Response.json(body);
+    },
+  });
+  await sim.start(source(20));
+  const original = structuredClone([...sim.player.prepared.values()][0].parts);
+  const before = sim.requests.length;
+  omit = true;
+  sim.player.seek(7, true);
+  await sim.until(() => sim.requests.length > before);
+  assert.equal(sim.player.state.status, 'loading');
+  assert.equal(sim.player.state.buffer.pendingWord, 7);
+  await sim.until(() => sim.player.state.status === 'error');
+  assert.equal(sim.player.state.word, 7);
+  assert.equal(sim.player.state.bufferedSeconds, 0);
+  assert.match(sim.player.state.error, /verify the complete source/);
+  assert.deepEqual([...sim.player.prepared.values()][0].parts, original);
+  omit = false;
+  const retry = sim.player.play();
+  await sim.until(() => sim.player.state.status === 'playing');
+  await retry;
+  assert.ok(sim.requests.at(-1).text.startsWith('word7  word8'));
+  assert.equal(sim.player.state.word, 7);
+  assert.equal(sim.player.state.timingGranularity, 'passage');
+  assert.deepEqual([...sim.player.prepared.values()][0].parts, original);
+});
+
+test('passage fallback changes back to genuine word timing at the next independently timed clip', async (t) => {
+  let requests = 0;
+  const sim = simulation(t, {
+    render: true,
+    response: (text, seconds) =>
+      requests++ === 0 ? verifiedResponse(text, seconds) : wavResponse(text, seconds),
+  });
+  await sim.start(source(65));
+  assert.equal(sim.player.state.timingGranularity, 'passage');
+  assert.equal(sim.player.state.word, 0);
+  await sim.advance(30.3);
+  assert.equal(sim.player.state.timingGranularity, 'word');
+  assert.ok(sim.player.state.word >= 60);
+  assert.equal(sim.player.state.timing, 'Model word timing');
 });

@@ -1,0 +1,25 @@
+{
+  "purpose": "Source and signal regressions; no fixture is evidence of generated audible speech. Yang's separate affected passage has not yet been supplied.",
+  "passages": [
+    {
+      "id": "alice-ordinary-prose",
+      "provenance": "Public-domain Alice's Adventures in Wonderland; the repository's bundled excerpt.",
+      "text": "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do."
+    },
+    {
+      "id": "paragraph-punctuation",
+      "provenance": "Authored regression text, not the unidentified affected Mac passage.",
+      "text": "“Wait,” said Alice.\n\nThe river was quiet; the trees were still. Then she turned—slowly—and opened the book."
+    },
+    {
+      "id": "normalization-offsets",
+      "provenance": "Authored regression text, not the unidentified affected Mac passage.",
+      "text": "At 10:30, Dr. Green paid $12.50 for two books.\n\n“Really?” she asked. “Yes.”"
+    },
+    {
+      "id": "punctuation-only",
+      "provenance": "Authored decorative-source regression text.",
+      "text": "***\n\n— • ___"
+    }
+  ]
+}

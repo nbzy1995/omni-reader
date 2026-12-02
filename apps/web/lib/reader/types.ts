@@ -62,11 +62,29 @@ export interface WordTiming {
   charStart: number;
   charEnd: number;
 }
+/** Whole submitted passage verified independently; no word or sentence boundaries claimed. */
+export interface PassageFallback {
+  reason: 'word-alignment-unavailable';
+  granularity: 'passage';
+  charStart: 0;
+  charEnd: number;
+  verification: {
+    method: 'independent-unprompted-asr-lexical-agreement';
+    sourcePromptUsed: false;
+    completeLexicalAgreement: true;
+    sourceSha256: string;
+    pcmFloat32Sha256: string;
+    audioSha256: string;
+    wordCount: number;
+    [key: string]: unknown;
+  };
+}
 export interface NarrationAudio {
   audio: Blob;
   timings: WordTiming[];
   duration: number;
-  timing: 'model' | 'forced-alignment' | 'none';
+  timing: 'model' | 'forced-alignment' | 'verified-passage' | 'none';
+  passageFallback?: PassageFallback;
   model: string;
   synthesisIdentity?: string;
   pcm?: Float32Array;

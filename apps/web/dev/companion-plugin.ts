@@ -1,8 +1,8 @@
 /** Development-only transport for the real native manager. Never deployed. */
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const companionRoot = fileURLToPath(new URL('../../companion/', import.meta.url));
 import type { Plugin } from 'vite';
@@ -10,9 +10,59 @@ import type { Plugin } from 'vite';
 type Operation = 'health' | 'models' | 'model-state' | 'model-action' | 'warmup' | 'narrate';
 type Reply = { result: unknown; status: number };
 type BridgeError = Error & { status?: number; code?: string };
+const executeFile = promisify(execFile);
+type BootstrapCommand = { command: string[]; python: string };
+
+/** Same read-only selection policy as the launcher; this route never installs or migrates. */
+export async function resolveCompanionPython(
+  directory = companionRoot,
+  env: NodeJS.ProcessEnv = process.env,
+  execute = executeFile,
+): Promise<BootstrapCommand> {
+  try {
+    const result = await execute(
+      '/bin/bash',
+      [resolve(directory, 'start-mac.command'), '--resolve-json'],
+      {
+        cwd: directory,
+        env,
+        timeout: 30_000,
+        maxBuffer: 128 * 1024,
+      },
+    );
+    const data = JSON.parse(String(result.stdout));
+    if (
+      !data.interpreter?.valid ||
+      typeof data.python !== 'string' ||
+      !Array.isArray(data.command) ||
+      !data.command.every((part: unknown) => typeof part === 'string') ||
+      data.command.at(-1) !== data.python ||
+      !(
+        data.command.length === 1 ||
+        (data.command.length === 3 &&
+          data.command[0] === '/usr/bin/arch' &&
+          data.command[1] === '-arm64')
+      )
+    )
+      throw new Error('The companion bootstrap returned an invalid interpreter command.');
+    return { command: data.command, python: data.python };
+  } catch (error) {
+    const detail =
+      error && typeof error === 'object' && 'stderr' in error ? String(error.stderr).trim() : '';
+    throw Object.assign(
+      new Error(detail || (error instanceof Error ? error.message : String(error))),
+      {
+        status: 503,
+        code: 'BOOTSTRAP_UNAVAILABLE',
+      },
+    );
+  }
+}
 
 export function localSpeechBridge(): Plugin {
   let worker: ChildProcessWithoutNullStreams | null = null;
+  let starting: Promise<ChildProcessWithoutNullStreams> | null = null;
+  let closed = false;
   let output = '';
   let nextId = 1;
   const pending = new Map<
@@ -30,31 +80,38 @@ export function localSpeechBridge(): Plugin {
     }
     pending.clear();
   };
-  const pythonPath = () =>
-    process.env.CADENCE_PYTHON ||
-    resolve(
-      companionRoot,
-      process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python',
-    );
-  function start() {
+  async function start() {
+    if (closed) throw new Error('The development server stopped.');
     if (worker) return worker;
-    const python = pythonPath();
-    if (!existsSync(python))
-      throw new Error(
-        'Start the lightweight native companion environment first. See apps/companion/README.md.',
-      );
+    if (starting) return starting;
+    starting = launch();
+    try {
+      return await starting;
+    } finally {
+      starting = null;
+    }
+  }
+  async function launch() {
+    const selected = await resolveCompanionPython();
+    if (closed) throw new Error('The development server stopped.');
     output = '';
-    const child = spawn(python, ['-u', resolve(companionRoot, 'stdio_worker.py')], {
-      cwd: companionRoot,
-      env: {
-        ...process.env,
-        PYTHONUNBUFFERED: '1',
-        PYTHONDONTWRITEBYTECODE: '1',
-        ORT_DISABLE_TELEMETRY: '1',
-        HF_HUB_DISABLE_TELEMETRY: '1',
+    const [executable, ...prefix] = selected.command;
+    const child = spawn(
+      executable,
+      [...prefix, '-E', '-s', '-B', '-u', resolve(companionRoot, 'stdio_worker.py')],
+      {
+        cwd: companionRoot,
+        env: {
+          ...process.env,
+          CADENCE_PYTHON: selected.python,
+          PYTHONUNBUFFERED: '1',
+          PYTHONDONTWRITEBYTECODE: '1',
+          ORT_DISABLE_TELEMETRY: '1',
+          HF_HUB_DISABLE_TELEMETRY: '1',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
       },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    );
     worker = child;
     child.stdout.on('data', (chunk: Buffer) => {
       output += chunk.toString();
@@ -98,7 +155,8 @@ export function localSpeechBridge(): Plugin {
     });
     return child;
   }
-  function invoke(body: unknown, operation: Operation): Promise<Reply> {
+  async function invoke(body: unknown, operation: Operation): Promise<Reply> {
+    const child = await start();
     return new Promise((resolveReply, reject) => {
       if (pending.size >= 8) {
         reject(
@@ -109,7 +167,6 @@ export function localSpeechBridge(): Plugin {
         );
         return;
       }
-      const child = start();
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
@@ -124,6 +181,7 @@ export function localSpeechBridge(): Plugin {
     });
   }
   function close() {
+    closed = true;
     const child = worker;
     worker = null;
     child?.kill('SIGTERM');
@@ -132,6 +190,9 @@ export function localSpeechBridge(): Plugin {
   return {
     name: 'cadence-local-speech-bridge',
     apply: 'serve',
+    config() {
+      return { define: { 'import.meta.env.CADENCE_LOCAL_BRIDGE': 'true' } };
+    },
     configureServer(server) {
       server.httpServer?.once('close', close);
       server.middlewares.use('/bridge', async (request, response, next) => {

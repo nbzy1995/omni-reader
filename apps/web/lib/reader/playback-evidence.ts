@@ -1,4 +1,42 @@
 /** Development QA only: capture the actual output bus, never re-synthesized audio. */
+import type { PcmEvidence } from './audio-integrity';
+import type { NarrationAudio } from './types';
+
+export interface NarrationEvidence {
+  stage: 'generation-pcm' | 'canonical-wav' | 'saved-wav' | 'decoded-playback';
+  sourceText: string;
+  sourceStart?: number;
+  sourceEnd?: number;
+  model: string;
+  timing: string;
+  timings: NarrationAudio['timings'];
+  pcm: PcmEvidence;
+  at?: string;
+}
+let evidenceEnabled = false;
+const narrationEvidence: NarrationEvidence[] = [];
+let lastAudio: Blob | undefined;
+export function enableNarrationEvidence() {
+  evidenceEnabled = true;
+  return () => {
+    evidenceEnabled = false;
+    narrationEvidence.length = 0;
+    lastAudio = undefined;
+  };
+}
+export function recordNarrationEvidence(entry: NarrationEvidence, audio?: Blob) {
+  if (!evidenceEnabled) return;
+  narrationEvidence.push({ ...entry, at: new Date().toISOString() });
+  if (narrationEvidence.length > 64) narrationEvidence.shift();
+  if (audio) lastAudio = audio;
+}
+export function getNarrationEvidence() {
+  return narrationEvidence.slice();
+}
+export function getLastNarrationAudio() {
+  return lastAudio;
+}
+
 let source: { context: AudioContext; output: AudioNode } | undefined;
 export function registerPlaybackEvidenceSource(context: AudioContext, output: AudioNode) {
   const current = { context, output };

@@ -1,0 +1,13 @@
+{
+  "epub": {
+    "filename": "alice.epub",
+    "url": "https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/john-tenniel/downloads/lewis-carroll_alices-adventures-in-wonderland_john-tenniel.epub?source=download",
+    "bytes": 18598964,
+    "sha256": "f49c2908215e6f25280f3b00f8617d5cc16a181f12fb0079ebf5837ff6998891"
+  },
+  "pdf": {
+    "filename": "alice.pdf",
+    "bytes": 246901,
+    "sha256": "49c843b5e09a9f759781514b49b802e6981baec57bf8873c6404d1111448878e"
+  }
+}

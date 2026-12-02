@@ -5,13 +5,13 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "assets": "node scripts/build-browser-voice.mjs && python3 scripts/package-companion.py",
+    "assets": "node scripts/build-browser-voice.mjs && python3 scripts/fetch-sample-epub.py --status && python3 scripts/package-companion.py",
     "predev": "npm run assets",
     "dev": "vite --host 127.0.0.1 --port 5173",
     "prebuild": "npm run assets",
     "build": "vite build",
     "start": "vinext start --hostname 127.0.0.1 --port 3000",
-    "pretest": "node scripts/build-browser-voice.mjs",
+    "pretest": "node scripts/build-browser-voice.mjs && python3 scripts/fetch-sample-epub.py --status",
     "test": "node --import tsx --test tests/*.test.mjs",
     "typecheck": "vinext typegen && tsc --noEmit"
   },

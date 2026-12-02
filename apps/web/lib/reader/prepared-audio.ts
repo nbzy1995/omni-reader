@@ -1,5 +1,8 @@
-import type { NarrationAudio, WordTiming } from './types';
-import { audioInfo, combineNarrationParts } from './audio-cache';
+import type { NarrationAudio, WordTiming, PassageFallback } from './types';
+import { validPassageFallback, validateVerifiedPassage } from './verified-passage';
+import { audioInfo, combineNarrationParts, inspectNarrationPcm } from './audio-cache';
+import { AudioIntegrityError, assertPcmSpeech, inspectPcm } from './audio-integrity';
+import { recordNarrationEvidence } from './playback-evidence';
 
 const DATABASE = 'cadence-prepared-chunks-v1';
 const CHAPTERS = 'chapters';
@@ -12,6 +15,10 @@ const sessionParts = new Map<string, AudioRecord & { part: PreparedPart }>();
 const sessionBases = new Map<string, PreparedChapter>();
 const sessionProtection = new Map<object, { documentId: string; start: number; end: number }>();
 let sessionBytes = 0;
+let sessionRevision = 0;
+export function preparedSessionRevision() {
+  return sessionRevision;
+}
 
 export interface PreparedChapterIdentity {
   documentId: string;
@@ -36,7 +43,8 @@ export interface PreparedPart {
   sha256: string;
   duration: number;
   timings: WordTiming[];
-  timing: 'model' | 'forced-alignment';
+  timing: 'model' | 'forced-alignment' | 'verified-passage';
+  passageFallback?: PassageFallback;
   model: string;
   storage?: 'session';
 }
@@ -118,6 +126,7 @@ export function preparedSessionUsage() {
 function forgetSessionPart(key: string) {
   const old = sessionParts.get(key);
   if (old) {
+    sessionRevision++;
     sessionBytes -= old.audio.size;
     sessionParts.delete(key);
     if (![...sessionParts.values()].some((record) => record.chapterKey === old.chapterKey))
@@ -183,6 +192,7 @@ function saveSessionPart(
   });
   const transient = { ...part, storage: 'session' as const };
   sessionParts.set(part.key, { key: part.key, chapterKey: chapter.key, part: transient, audio });
+  sessionRevision++;
   sessionBytes += audio.size;
   return refreshPreparedChapter(chapter);
 }
@@ -355,15 +365,21 @@ function validPart(part: PreparedPart, chapter: PreparedChapter): boolean {
     part.duration !== part.frames / part.sampleRate ||
     !Number.isFinite(part.duration) ||
     part.duration <= 0 ||
-    !['model', 'forced-alignment'].includes(part.timing) ||
+    !['model', 'forced-alignment', 'verified-passage'].includes(part.timing) ||
     typeof part.model !== 'string' ||
     !part.model ||
     !Array.isArray(part.timings) ||
-    !part.timings.length ||
+    (part.timing !== 'verified-passage' && !part.timings.length) ||
     typeof part.sha256 !== 'string' ||
     part.sha256.length !== 64
   )
     return false;
+  if (part.timing === 'verified-passage')
+    return (
+      !part.timings.length &&
+      validPassageFallback(part.passageFallback, part.text.length) &&
+      part.passageFallback.verification.audioSha256 === part.sha256
+    );
   let lastTime = -1,
     lastEnd = 0;
   if (
@@ -479,6 +495,103 @@ export async function openPreparedChapter(
   return chapter;
 }
 
+export interface PreparedPassageInput {
+  start: number;
+  end: number;
+  charOffset: number;
+  text: string;
+  wordOffsets: { start: number; end: number }[];
+  result: NarrationAudio;
+}
+
+/** Validate source/audio identically for stored passages and exact-source seek overlays. */
+export async function validatePreparedPassage(input: PreparedPassageInput, signal?: AbortSignal) {
+  canceled(signal);
+  if (!/[\p{L}\p{N}]/u.test(input.text))
+    throw new Error(
+      'This passage contains no spoken words. Select adjacent text to read its punctuation in context.',
+    );
+  if (input.result.timing === 'verified-passage')
+    await validateVerifiedPassage(input.result, input.text);
+  else if (
+    !['model', 'forced-alignment'].includes(input.result.timing) ||
+    !input.result.timings.length
+  )
+    throw new Error(
+      'This voice did not return word timings. Choose a timing-capable voice to prepare synchronized audio.',
+    );
+  if (input.result.pcm) {
+    const pcm = inspectPcm(
+      {
+        frames: input.result.pcm.length,
+        channels: 1,
+        sampleRate: input.result.sampleRate ?? 0,
+        sample: (frame) => input.result.pcm![frame],
+      },
+      input.text,
+      input.result.timings,
+    );
+    recordNarrationEvidence(
+      {
+        stage: 'generation-pcm',
+        sourceText: input.text,
+        sourceStart: input.start,
+        sourceEnd: input.end,
+        model: input.result.model,
+        timing: input.result.timing,
+        timings: input.result.timings,
+        pcm,
+      },
+      input.result.audio,
+    );
+    assertPcmSpeech(pcm, input.text);
+  }
+  // Canonicalize headers only. Original PCM frames and durations are untouched.
+  const normalized = await combineNarrationParts([{ result: input.result, charOffset: 0 }]);
+  canceled(signal);
+  const info = await audioInfo(normalized.audio);
+  canceled(signal);
+  if (info.duration > 90 || normalized.audio.size > 16 * 1024 * 1024)
+    throw new Error(
+      'A prepared passage exceeds the bounded audio limit. Split it into a shorter phrase.',
+    );
+  for (const word of normalized.timing === 'verified-passage' ? [] : input.wordOffsets) {
+    for (const match of input.text.slice(word.start, word.end).matchAll(/[\p{L}\p{N}]/gu)) {
+      const position = word.start + match.index!;
+      if (
+        !normalized.timings.some(
+          (timing) =>
+            timing.charStart <= position &&
+            timing.charEnd >= position + match[0].length &&
+            timing.end > timing.start,
+        )
+      )
+        throw new Error(
+          'The voice omitted source characters from its word timings. No incomplete chapter was marked ready.',
+        );
+    }
+  }
+  const pcm = await inspectNarrationPcm(normalized.audio, input.text, normalized.timings);
+  recordNarrationEvidence(
+    {
+      stage: 'canonical-wav',
+      sourceText: input.text,
+      sourceStart: input.start,
+      sourceEnd: input.end,
+      model: normalized.model,
+      timing: normalized.timing,
+      timings: normalized.timings,
+      pcm,
+    },
+    normalized.audio,
+  );
+  assertPcmSpeech(pcm, input.text);
+  canceled(signal);
+  const sha256 = await digest(await normalized.audio.arrayBuffer());
+  canceled(signal);
+  return { normalized, info, sha256 };
+}
+
 /** Commit one bounded passage and its manifest reference in the same transaction.
  * No decoded PCM, model weights or whole-book Blob is retained by this store. */
 export async function commitPreparedPart(
@@ -493,35 +606,7 @@ export async function commitPreparedPart(
   },
   signal?: AbortSignal,
 ): Promise<PreparedChapter> {
-  canceled(signal);
-  if (!['model', 'forced-alignment'].includes(input.result.timing) || !input.result.timings.length)
-    throw new Error(
-      'This voice did not return word timings. Choose a timing-capable voice to prepare synchronized audio.',
-    );
-  // Canonicalize headers only. Original PCM frames and durations are untouched.
-  const normalized = await combineNarrationParts([{ result: input.result, charOffset: 0 }]);
-  canceled(signal);
-  const info = await audioInfo(normalized.audio);
-  canceled(signal);
-  if (info.duration > 90 || normalized.audio.size > 16 * 1024 * 1024)
-    throw new Error(
-      'A prepared passage exceeds the bounded audio limit. Split it into a shorter phrase.',
-    );
-  for (const word of input.wordOffsets) {
-    for (const match of input.text.slice(word.start, word.end).matchAll(/[\p{L}\p{N}]/gu)) {
-      const position = word.start + match.index!;
-      if (
-        !normalized.timings.some(
-          (timing) => timing.charStart <= position && timing.charEnd >= position + match[0].length,
-        )
-      )
-        throw new Error(
-          'The voice omitted source characters from its word timings. No incomplete chapter was marked ready.',
-        );
-    }
-  }
-  const sha256 = await digest(await normalized.audio.arrayBuffer());
-  canceled(signal);
+  const { normalized, info, sha256 } = await validatePreparedPassage(input, signal);
   const part: PreparedPart = {
     key: `${chapter.key}:${input.start}:${input.end}`,
     start: input.start,
@@ -538,6 +623,7 @@ export async function commitPreparedPart(
     timings: normalized.timings,
     timing: normalized.timing as PreparedPart['timing'],
     model: normalized.model,
+    ...(normalized.passageFallback ? { passageFallback: normalized.passageFallback } : {}),
   };
   if (!validPart(part, chapter))
     throw new Error('Prepared audio does not match the exact chapter source.');
@@ -652,6 +738,25 @@ export async function readPreparedPart(
     throw new Error(
       'A saved passage failed its audio integrity check. Prepare this chapter again.',
     );
+  if (part.timing === 'verified-passage')
+    await validateVerifiedPassage({ ...part, audio: record.audio }, part.text);
+  if (verifyPayload) {
+    const pcm = await inspectNarrationPcm(record.audio, part.text, part.timings);
+    recordNarrationEvidence(
+      {
+        stage: 'saved-wav',
+        sourceText: part.text,
+        sourceStart: part.start,
+        sourceEnd: part.end,
+        model: part.model,
+        timing: part.timing,
+        timings: part.timings,
+        pcm,
+      },
+      record.audio,
+    );
+    assertPcmSpeech(pcm, part.text);
+  }
   canceled(signal);
   return {
     audio: record.audio,
@@ -659,27 +764,76 @@ export async function readPreparedPart(
     duration: part.duration,
     timing: part.timing,
     model: part.model,
+    ...(part.passageFallback ? { passageFallback: part.passageFallback } : {}),
   };
+}
+
+function partFingerprint(part: PreparedPart) {
+  return JSON.stringify([
+    part.key,
+    part.start,
+    part.end,
+    part.charOffset,
+    part.text,
+    part.frames,
+    part.sampleRate,
+    part.channels,
+    part.bitsPerSample,
+    part.bytes,
+    part.sha256,
+    part.duration,
+    part.timing,
+    part.model,
+    part.storage,
+    part.passageFallback,
+    part.timings.map((timing) => [timing.start, timing.end, timing.charStart, timing.charEnd]),
+  ]);
 }
 
 async function discardPart(
   chapter: PreparedChapter,
-  key: string,
+  expected: PreparedPart,
   signal?: AbortSignal,
-): Promise<PreparedChapter> {
-  if (chapter.parts.find((part) => part.key === key)?.storage === 'session') {
-    forgetSessionPart(key);
-    return refreshPreparedChapter(chapter);
+): Promise<{ chapter: PreparedChapter; discarded: boolean }> {
+  const fingerprint = partFingerprint(expected);
+  if (expected.storage === 'session') {
+    const current = sessionParts.get(expected.key)?.part;
+    const discarded = !!current && partFingerprint(current) === fingerprint;
+    if (discarded) forgetSessionPart(expected.key);
+    return { chapter: refreshPreparedChapter(chapter), discarded };
   }
-  return transaction<PreparedChapter>(
+  return transaction<{ chapter: PreparedChapter; discarded: boolean }>(
     [CHAPTERS, CHUNKS],
     'readwrite',
-    (tx, done) => {
+    (tx, done, fail) => {
       const chapters = tx.objectStore(CHAPTERS);
       const request = chapters.get(chapter.key);
       request.onsuccess = () => {
-        const current = request.result as PreparedChapter;
-        const parts = current.parts.filter((part) => part.key !== key);
+        const current = request.result as PreparedChapter | undefined;
+        // Another tab can remove the chapter while the payload check awaits.
+        if (!current) {
+          done({
+            chapter: { ...chapter, parts: [], complete: false, persisted: true },
+            discarded: false,
+          });
+          return;
+        }
+        if (!validChapter(current, chapter.key)) {
+          fail(
+            new Error(
+              'Saved chapter metadata changed during audio repair. Retry from this source position.',
+            ),
+          );
+          return;
+        }
+        const observed = current.parts.find((part) => part.key === expected.key);
+        // The interval key is deterministic and reused by regeneration. Delete
+        // only the exact payload/metadata that this validator inspected.
+        if (!observed || partFingerprint(observed) !== fingerprint) {
+          done({ chapter: current, discarded: false });
+          return;
+        }
+        const parts = current.parts.filter((part) => part.key !== expected.key);
         const next = {
           ...current,
           parts,
@@ -687,9 +841,9 @@ async function discardPart(
           savedAt: Date.now(),
           persisted: true,
         };
-        tx.objectStore(CHUNKS).delete(key);
+        tx.objectStore(CHUNKS).delete(expected.key);
         chapters.put(next);
-        done(next);
+        done({ chapter: next, discarded: true });
       };
     },
     signal,
@@ -701,20 +855,37 @@ async function discardPart(
 export async function validatePreparedChapter(
   chapter: PreparedChapter,
   signal?: AbortSignal,
+  onInvalid?: (part: PreparedPart, error: unknown) => void,
 ): Promise<PreparedChapter> {
   chapter = refreshPreparedChapter(chapter);
-  for (const part of chapter.parts) {
+  const pending = chapter.parts.slice();
+  let replacements = 0;
+  for (let index = 0; index < pending.length; index++) {
+    const part = pending[index];
     try {
       await readPreparedPart(chapter, part, signal, true);
     } catch (error) {
       canceled(signal);
       if (
+        !(error instanceof AudioIntegrityError) &&
         !/saved passage|integrity check/i.test(
           error instanceof Error ? error.message : String(error),
         )
       )
         throw error;
-      chapter = await discardPart(chapter, part.key, signal);
+      const repaired = await discardPart(chapter, part, signal);
+      chapter = repaired.chapter;
+      if (repaired.discarded) onInvalid?.(part, error);
+      else {
+        const replacement = chapter.parts.find((item) => item.key === part.key);
+        if (replacement && partFingerprint(replacement) !== partFingerprint(part)) {
+          if (++replacements > 8)
+            throw new Error(
+              'Saved audio is changing during validation. Retry from this source position.',
+            );
+          pending.push(replacement);
+        }
+      }
     }
   }
   return chapter;

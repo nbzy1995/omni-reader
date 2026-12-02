@@ -52,6 +52,85 @@ test('unknown download totals stay indeterminate and installed files remain dist
   assert.doesNotMatch(controls('kokoro-q8', 'installed').html, />Ready</);
 });
 
+test('native stages show their real work and file count without an overall install percentage', () => {
+  const downloading = controls('qwen3-0.6b', 'installing', {
+    phase: 'downloading',
+    component: 'aligner',
+    counts: { completed: 4, total: 8, unit: 'files' },
+    progress: 50,
+  });
+  assert.match(downloading.html, /Downloading · alignment · 4\/8 files/);
+  assert.doesNotMatch(downloading.html, /Installing · 50%/);
+  const alignment = controls('qwen3-0.6b', 'installing', {
+    phase: 'alignment',
+    indeterminate: true,
+  });
+  assert.match(alignment.html, /Checking word timing/);
+  assert.doesNotMatch(alignment.html, /value="37"/);
+});
+
+test('install failure details expose stage, interpreter and dependency error without claiming Ready', () => {
+  const view = controls('qwen3-0.6b', 'error', {
+    error: 'Dependency installation failed.',
+    failure: {
+      phase: 'dependencies',
+      component: 'tts',
+      code: 'DEPENDENCY_INSTALL_FAILED',
+      python: '3.12.14',
+      diagnostics: 'ERROR: no matching wheel <fixture>',
+    },
+  });
+  assert.match(view.html, /<details/);
+  assert.match(view.html, /Python 3.12.14/);
+  assert.match(view.html, /ERROR: no matching wheel &lt;fixture&gt;/);
+  assert.doesNotMatch(view.html, />Ready</);
+  assert.deepEqual(view.buttons, ['Retry']);
+});
+
+test('denied process observation gives an actionable local-session remedy while retaining the failure and unavailable state', () => {
+  const view = controls('qwen3-0.6b', 'unavailable', {
+    error: 'Process observation is unavailable: [Errno 1] Operation not permitted.',
+    failure: {
+      code: 'PROCESS_OBSERVATION_UNAVAILABLE',
+      phase: 'process-control',
+      component: 'process-owner',
+      diagnostics: 'ps exited with EPERM',
+    },
+  });
+  assert.match(view.html, /Run the local companion in a normal supported Terminal session/);
+  assert.match(view.html, /Process observation is required for safe cleanup/);
+  assert.match(view.html, /PROCESS_OBSERVATION_UNAVAILABLE/);
+  assert.match(view.html, /ps exited with EPERM/);
+  assert.match(view.html, /role="alert"/);
+  assert.deepEqual(view.buttons, ['Retry']);
+  assert.doesNotMatch(view.html, />Ready</);
+  assert.doesNotMatch(
+    controls('qwen3-0.6b', 'error', {
+      error: 'Invalid interval.',
+      failure: { code: 'ALIGNMENT_INVALID_INTERVAL' },
+    }).html,
+    /normal supported Terminal session/,
+  );
+});
+
+test('bounded alignment retry and independent speech verification have distinct honest labels', () => {
+  const retry = controls('qwen3-0.6b', 'loading', {
+    phase: 'alignment',
+    component: 'aligner',
+    indeterminate: true,
+    alignmentRetry: { attempt: 2, maxAttempts: 3 },
+  });
+  assert.match(retry.html, /Alignment retry 2\/3/);
+  assert.doesNotMatch(retry.html, /value="37"/);
+  const verification = controls('qwen3-0.6b', 'loading', {
+    phase: 'alignment',
+    component: 'verifier',
+    indeterminate: true,
+  });
+  assert.match(verification.html, /Checking speech/);
+  assert.doesNotMatch(verification.html, />Ready</);
+});
+
 function buttonActions(state) {
   const actions = [];
   const tree = ModelControls({
@@ -127,4 +206,14 @@ test('cleanup progress describes Unload/Remove and never offers cancellation whe
       [],
     );
   }
+});
+
+test('verified warmup readiness discloses its lack of word timing without claiming future passage alignment', () => {
+  const view = controls('qwen3-0.6b', 'ready', { warmupTiming: 'verified-passage' });
+  assert.match(view.html, /Ready.*warmup has no word timing/);
+  assert.deepEqual(view.buttons, ['Unload', 'Remove']);
+  assert.doesNotMatch(
+    controls('qwen3-0.6b', 'ready', { warmupTiming: 'forced-alignment' }).html,
+    /no word timing/,
+  );
 });

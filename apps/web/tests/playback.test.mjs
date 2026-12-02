@@ -1,16 +1,21 @@
 /** Mocked clocks/network only: these tests do not claim audible voice quality. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { IDBFactory, IDBDatabase } from 'fake-indexeddb';
 import {
   preparedSessionUsage,
   PREPARED_SESSION_MAX_BYTES,
   removePreparedDocument,
+  openPreparedChapter,
+  commitPreparedPart,
 } from '../lib/reader/prepared-audio.ts';
 globalThis.indexedDB = new IDBFactory();
 import { ReaderPlayback } from '../lib/reader/playback.ts';
 import { BufferedAudio } from '../lib/reader/buffered-audio.ts';
 import { getReadingUnits } from '../lib/reader/outline.ts';
+import { getBrowserVoiceIdentity } from '../lib/reader/browser-voice.ts';
 import { indexDocument, getTextRange } from '../lib/reader/documents.ts';
 
 let frameId = 0;
@@ -1319,6 +1324,292 @@ await test('preparing a unit beyond session capacity stops honestly and preserve
   assert.equal(player.savedChapter(0).parts[0].start, 0);
   assert.equal(player.savedChapter(0).parts[0].end, 60);
   assert.ok(preparedSessionUsage().bytes <= PREPARED_SESSION_MAX_BYTES);
+});
+
+await test('silent PCM is not Playing or an underflow; retry retains the exact requested prose word', async (t) => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('./fixtures/speech-integrity.json', import.meta.url), 'utf8'),
+  );
+  const doc = baseDoc(fixture.passages[0].text);
+  const player = create(doc);
+  t.after(() => player.dispose());
+  const states = [];
+  player.notify = (state) => states.push(state);
+  immediate({ sample: 0 });
+  await player.play(5);
+  assert.equal(player.state.status, 'error');
+  assert.equal(player.state.word, 5);
+  assert.equal(player.state.underflows, 0);
+  assert.match(player.state.error, /silent PCM/);
+  assert.equal(player.state.buffer.status, 'unavailable');
+  assert.equal(player.audio.count, 0);
+  assert.equal(
+    states.some((state) => state.status === 'playing'),
+    false,
+  );
+  assert.equal(player.canPlayPrepared(5), false, 'invalid PCM is not committed as ready');
+  const retried = immediate();
+  await player.play();
+  assert.equal(player.state.status, 'playing', player.state.error);
+  assert.equal(player.state.word, 5);
+  assert.ok(retried[0].text.startsWith(player.index.words[5].text));
+  assert.ok(player.state.buffer.contiguous.start === 5);
+});
+
+await test('decoded transport silence is rejected independently of valid cached generation audio', async (t) => {
+  const requests = immediate();
+  const player = create(baseDoc('The river was quiet. The trees were still.'));
+  t.after(() => player.dispose());
+  await player.prepareChapter(0);
+  const count = requests.length;
+  const original = MockContext.prototype.decodeAudioData;
+  MockContext.prototype.decodeAudioData = async function (bytes) {
+    const buffer = await original.call(this, bytes);
+    buffer.getChannelData(0).fill(0);
+    return buffer;
+  };
+  t.after(() => {
+    MockContext.prototype.decodeAudioData = original;
+  });
+  await player.play(2);
+  assert.equal(player.state.status, 'error');
+  assert.equal(player.state.word, 2);
+  assert.match(player.state.error, /silent PCM/);
+  assert.equal(player.state.underflows, 0);
+  assert.equal(requests.length, count, 'the failure occurs after a saved payload was read');
+  MockContext.prototype.decodeAudioData = original;
+  await player.play();
+  assert.equal(player.state.status, 'playing', player.state.error);
+  assert.equal(player.state.word, 2);
+  assert.equal(requests.length, count, 'retry reuses intact original saved PCM');
+});
+
+await test('a suspended AudioContext is loading rather than Playing despite a decoded reserve', async (t) => {
+  immediate();
+  const player = create(baseDoc('The river was quiet. The trees were still.'));
+  t.after(() => player.dispose());
+  await player.play();
+  const context = MockContext.instances.at(-1);
+  context.advance(0.2);
+  const word = player.state.word;
+  await context.suspend();
+  animationFrame();
+  assert.equal(player.state.status, 'loading');
+  assert.equal(player.state.timing, 'Audio suspended');
+  assert.ok(player.state.bufferedSeconds > 0);
+  assert.equal(player.state.buffer.status, 'ready');
+  assert.equal(player.state.buffer.pendingWord, undefined);
+  assert.equal(player.state.underflows, 0, 'audio suspension is not an empty-buffer stall');
+  context.advance(10);
+  assert.equal(player.state.word, word);
+  player.pause();
+  await player.play();
+  assert.equal(player.state.status, 'playing');
+  assert.equal(player.state.word, word);
+});
+
+await test('legacy silent cached PCM is removed only for its interval and retry regenerates the held source location', async (t) => {
+  immediate();
+  const doc = baseDoc(longText(120));
+  const player = create(doc);
+  t.after(() => player.dispose());
+  await player.prepareChapter(0);
+  const chapter = [...player.prepared.values()][0];
+  assert.equal(chapter.parts.length, 2);
+  const [bad, good] = chapter.parts;
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('cadence-prepared-chunks-v1', 1);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  t.after(() => db.close());
+  const record = await new Promise((resolve, reject) => {
+    const request = db.transaction('chunks', 'readonly').objectStore('chunks').get(bad.key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const bytes = new Uint8Array(await record.audio.arrayBuffer());
+  bytes.fill(0, 44);
+  const hash = Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+  const legacy = { ...chapter, parts: [{ ...bad, sha256: hash }, good] };
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(['chapters', 'chunks'], 'readwrite');
+    tx.objectStore('chapters').put(legacy);
+    tx.objectStore('chunks').put({ ...record, audio: new Blob([bytes], { type: 'audio/wav' }) });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  player.load(doc, indexDocument(doc));
+  provider(() => {
+    throw new Error('Controlled unavailable model during repair');
+  });
+  await player.play(5);
+  assert.equal(player.state.status, 'error');
+  assert.equal(player.state.word, 5);
+  assert.match(player.state.cacheRecovery.reason, /silent PCM/);
+  assert.equal(player.state.cacheRecovery.start, 0);
+  assert.equal(player.state.cacheRecovery.end, 60);
+  assert.ok(player.savedChapter(0).parts.some((part) => part.key === good.key));
+  assert.equal(
+    player.savedChapter(0).parts.some((part) => part.key === bad.key),
+    false,
+  );
+  const requests = immediate();
+  await player.play();
+  assert.equal(player.state.status, 'playing', player.state.error);
+  assert.equal(player.state.word, 5);
+  assert.ok(requests[0].text.startsWith('word5'));
+  assert.equal(
+    player.savedChapter(0).parts.find((part) => part.key === good.key).sha256,
+    good.sha256,
+  );
+  assert.equal(player.state.underflows, 0);
+});
+
+await test('separate source buffer tracks survive cached seek, uncached failure and retry without losing the requested word', async (t) => {
+  const requests = [];
+  provider((_url, init) => {
+    const gate = deferred();
+    requests.push({ ...gate, text: JSON.parse(init.body).text, signal: init.signal });
+    init.signal.addEventListener(
+      'abort',
+      () => gate.reject(new DOMException('Canceled', 'AbortError')),
+      { once: true },
+    );
+    return gate.promise;
+  });
+  const player = create(baseDoc(longText(120)));
+  t.after(() => player.dispose());
+  const high = player.play(80);
+  await waitFor(() => requests.length === 1);
+  requests[0].resolve(response(requests[0].text));
+  await high;
+  await waitFor(() => requests.length === 2);
+  player.pause();
+  await settle();
+  const low = player.play(0);
+  await waitFor(() => requests.length === 3);
+  requests[2].resolve(response(requests[2].text));
+  await low;
+  await waitFor(() => requests.length === 4);
+  assert.deepEqual(player.state.buffer.contiguous, { start: 0, end: 10 });
+  assert.deepEqual(player.state.buffer.cached, [{ start: 80, end: 90 }]);
+  player.pause();
+  await settle();
+  const count = requests.length;
+  const cached = player.play(84);
+  await cached;
+  assert.equal(player.state.word, 84);
+  assert.deepEqual(player.state.buffer.contiguous, { start: 84, end: 90 });
+  assert.ok(player.state.buffer.cached.some((range) => range.start === 0 && range.end === 10));
+  assert.ok(
+    requests.slice(count).every((request) => !request.text.startsWith('word84')),
+    'cached word requires no replacement synthesis',
+  );
+  await waitFor(() => requests.length > count);
+  player.pause();
+  await settle();
+  const before = requests.length;
+  const missing = player.play(50);
+  assert.equal(player.state.word, 50);
+  assert.equal(player.state.buffer.status, 'pending');
+  assert.equal(player.state.buffer.pendingWord, 50);
+  assert.equal(player.state.buffer.contiguous, undefined);
+  await waitFor(() => requests.length === before + 1);
+  requests.at(-1).reject(new Error('Controlled model failure at word50'));
+  await missing;
+  assert.equal(player.state.status, 'error');
+  assert.equal(player.state.word, 50);
+  const again = player.play();
+  await waitFor(() => requests.length === before + 2);
+  assert.ok(requests.at(-1).text.startsWith('word50'));
+  requests.at(-1).resolve(response(requests.at(-1).text));
+  await again;
+  assert.equal(player.state.word, 50);
+  assert.equal(player.state.buffer.status, 'ready');
+  assert.deepEqual(player.state.buffer.contiguous, { start: 50, end: 60 });
+  assert.equal(player.state.elapsedOriginWord, 50);
+});
+
+await test('45c94dd browser audio cache identity survives diagnostic changes and replays without loading a model', async (t) => {
+  const baseline = JSON.parse(
+    readFileSync(new URL('./fixtures/browser-cache-45c94dd.json', import.meta.url), 'utf8'),
+  );
+  const manifest = JSON.parse(
+    readFileSync(new URL('../public/models/kokoro/manifest.json', import.meta.url), 'utf8'),
+  );
+  const worker = readFileSync(
+    new URL('../public/voice-runtime/cadence-voice-worker.js', import.meta.url),
+  );
+  assert.equal(createHash('sha256').update(worker).digest('hex'), baseline.runtimeSha256);
+  assert.equal(manifest.runtime.sha256, baseline.runtimeSha256);
+  const previous = { window: globalThis.window, Worker: globalThis.Worker };
+  globalThis.window = { isSecureContext: true, caches: {} };
+  globalThis.Worker = class {
+    constructor() {
+      throw new Error('A saved replay must not load an inference worker.');
+    }
+  };
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+  });
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    assert.equal(
+      String(url),
+      '/models/kokoro/manifest.json',
+      'replay only reads model identity, never weights or synthesis',
+    );
+    return Response.json(manifest);
+  };
+  assert.equal(
+    await getBrowserVoiceIdentity({ model: baseline.model, voice: baseline.voice }),
+    baseline.browserSynthesisIdentity,
+  );
+  const doc = baseDoc('Alice was beginning to get very tired of sitting by her sister.');
+  const player = create(doc);
+  t.after(() => player.dispose());
+  player.configure({ mode: 'browser', model: baseline.model, voice: baseline.voice });
+  const selection = JSON.stringify([
+    'browser',
+    'http://127.0.0.1:8765',
+    baseline.model,
+    baseline.voice,
+    '',
+  ]);
+  const revision = JSON.stringify([
+    'cadence-chapter-phrases-v1',
+    selection,
+    baseline.browserSynthesisIdentity,
+    'synthesis-speed-1',
+  ]);
+  const chapter = await openPreparedChapter(player.identity(0, revision));
+  const range = getTextRange(doc, player.index, 0, player.index.words.length);
+  const payload = await response(range.text).json();
+  await commitPreparedPart(chapter, {
+    start: 0,
+    end: player.index.words.length,
+    charOffset: 0,
+    text: range.text,
+    wordOffsets: range.wordOffsets,
+    result: {
+      audio: new Blob([Buffer.from(payload.audioBase64, 'base64')], { type: 'audio/wav' }),
+      duration: payload.duration,
+      model: payload.model,
+      timing: payload.timing,
+      timings: payload.timings,
+    },
+  });
+  await player.play(3);
+  assert.equal(player.state.status, 'playing', player.state.error);
+  assert.equal(player.state.word, 3);
+  assert.equal(player.state.synthesisRequests ?? 0, 0);
+  assert.equal(player.playbackRevision, revision);
+  assert.deepEqual(requests, ['/models/kokoro/manifest.json']);
 });
 
 globalThis.fetch = originalFetch;

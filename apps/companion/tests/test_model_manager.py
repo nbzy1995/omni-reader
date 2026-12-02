@@ -5,7 +5,6 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import threading
@@ -16,6 +15,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from model_manager import JobCancelled, ManagerError, ModelManager
 from native_runtime import install_model, process_environment, run_install_command
+from owned_process import start_owned, stop_owned
+from process_test_support import require_process_control
 
 
 class FakeRuntime:
@@ -155,6 +156,19 @@ class ManagerTests(unittest.TestCase):
         self.assertFalse(state['installed'])
         self.assertFalse((self.home / 'kokoro' / 'installed.json').exists())
 
+    def test_explicit_install_repairs_dependencies_even_with_existing_install_record(self):
+        self.install('qwen3-0.6b')
+        self.manager.action('qwen3-0.6b', 'unload')
+        self.idle('qwen3-0.6b')
+        calls = []
+        def repair(*args):
+            calls.append(args[0].id)
+            return tiny_install(*args)
+        self.manager._installer = repair
+        self.manager.action('qwen3-0.6b', 'install')
+        self.assertEqual(self.idle('qwen3-0.6b')['state'], 'ready')
+        self.assertEqual(calls, ['qwen3-0.6b'])
+
     def test_restart_reuses_verified_files_without_claiming_loaded(self):
         self.install()
         self.manager.close()
@@ -245,6 +259,86 @@ class ManagerTests(unittest.TestCase):
         release.set()
         self.assertEqual(self.idle()['state'], 'not-installed')
 
+    def test_cancel_before_ready_commit_closes_warmed_runtime(self):
+        warmed, release = threading.Event(), threading.Event()
+        class WarmedRuntime(FakeRuntime):
+            def start(self):
+                super().start()
+                warmed.set()
+                if not release.wait(3):
+                    raise RuntimeError('Controlled warmup boundary timed out.')
+        self.manager._runtime_factory = WarmedRuntime
+        first = self.manager.action('qwen3-0.6b', 'install')
+        try:
+            self.assertTrue(warmed.wait(2))
+            response = self.manager.action('qwen3-0.6b', 'cancel', jobId=first['activeJob']['id'])
+            self.assertEqual(response['progress']['phase'], 'cancelling')
+        finally:
+            release.set()
+        final = self.idle('qwen3-0.6b')
+        self.assertFalse(final['ready'])
+        self.assertIsNone(final['activeJob'])
+        self.assertEqual(final['progress']['phase'], 'cancelled')
+        self.assertFalse(any(runtime.running for runtime in FakeRuntime.instances))
+
+    def test_cancel_racing_ready_commit_observes_terminal_state_not_cancelling(self):
+        reached, release, cancel_entered, cancel_done = (threading.Event() for _ in range(4))
+        responses, failures, phases = [], [], []
+        original_update = self.manager._update
+        def update(job, progress):
+            if progress['phase'] == 'ready':
+                reached.set()
+                if not release.wait(3):
+                    raise RuntimeError('Controlled ready boundary timed out.')
+            phases.append(progress['phase'])
+            original_update(job, progress)
+        self.manager._update = update
+        first = self.manager.action('qwen3-0.6b', 'install')
+        def cancel():
+            cancel_entered.set()
+            try:
+                responses.append(self.manager.action('qwen3-0.6b', 'cancel', jobId=first['activeJob']['id']))
+            except Exception as error:
+                failures.append(error)
+            finally:
+                cancel_done.set()
+        thread = threading.Thread(target=cancel)
+        try:
+            self.assertTrue(reached.wait(2))
+            thread.start()
+            self.assertTrue(cancel_entered.wait(2))
+            # The terminal commit owns the manager lock: Cancel cannot observe
+            # an intermediate resident/job/progress combination.
+            self.assertFalse(cancel_done.wait(.05))
+        finally:
+            release.set()
+            if thread.ident is not None:
+                thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(failures)
+        self.assertEqual(len(responses), 1)
+        self.assertTrue(responses[0]['ready'])
+        self.assertIsNone(responses[0]['activeJob'])
+        self.assertFalse(responses[0]['capabilities']['cancel'])
+        self.assertEqual(responses[0]['progress']['phase'], 'ready')
+        self.assertNotIn('cancelling', phases)
+        self.assertTrue(self.idle('qwen3-0.6b')['ready'])
+
+    def test_failed_ready_progress_does_not_publish_or_leak_runtime(self):
+        original_update = self.manager._update
+        def update(job, progress):
+            if progress['phase'] == 'ready':
+                raise RuntimeError('Controlled terminal progress failure.')
+            original_update(job, progress)
+        self.manager._update = update
+        self.manager.action('qwen3-0.6b', 'install')
+        final = self.idle('qwen3-0.6b')
+        self.assertFalse(final['ready'])
+        self.assertEqual(final['state'], 'error')
+        self.assertIn('Controlled terminal progress failure', final['error']['message'])
+        self.assertFalse(any(runtime.running for runtime in FakeRuntime.instances))
+        self.assertIsNone(self.manager._resident)
+
     def test_unload_and_remove_interrupt_abandoned_narration(self):
         for action in ('unload', 'remove'):
             with self.subTest(action=action):
@@ -334,6 +428,7 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(result['synthesisIdentity'], client.get('/v1/models/kokoro').json()['synthesisIdentity'])
 
     def test_shared_runtime_environments_and_aligner_weights_are_not_duplicated(self):
+        from bootstrap import PythonProbe
         from model_manager import OWNER
         from native_runtime import PROTOCOL
         created = []
@@ -350,15 +445,18 @@ class ManagerTests(unittest.TestCase):
                 self.component = command[command.index('--component') + 1]
             def wait(self, *args, **kwargs):
                 base = self.directory if self.component == 'tts' else self.directory.parent / '.runtimes'
-                relative = 'asset.fixture' if self.component == 'tts' else 'aligner-assets/asset.fixture'
+                relative = 'asset.fixture' if self.component == 'tts' else f'{self.component}-assets/asset.fixture'
                 path = base / relative; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b'fixture')
                 return {'requiredFiles': [{'scope': 'model' if self.component == 'tts' else 'runtime', 'path': relative, 'size': 7}]}
             def close(self): pass
-        with patch('native_runtime.run_install_command', fake_command), patch('native_runtime.ProcessChannel', Downloads):
+        def supported_python(path, host=None):
+            return PythonProbe(True, str(path), (str(path),), '3.12.13', 'x86_64', prefix=str(Path(path).parent.parent), base_prefix='/fixture/base')
+        with patch('native_runtime.run_install_command', fake_command), patch('native_runtime.ProcessChannel', Downloads), patch('native_runtime.probe_python', supported_python):
             for model_id in ('qwen3-0.6b', 'qwen3-1.7b'):
                 directory = self.manager._directory(model_id, create=True)
                 result = install_model(self.manager.specs[model_id], directory, threading.Event(), lambda p: None)
                 self.assertTrue(any(item['path'] == 'aligner-assets/asset.fixture' for item in result))
+                self.assertTrue(any(item['path'] == 'verifier-assets/asset.fixture' for item in result))
         self.assertEqual(sorted(path.name for path in created), ['aligner', 'tts'])
         shared_asset = self.home / '.runtimes' / 'aligner-assets' / 'asset.fixture'
         self.manager.action('qwen3-0.6b', 'remove')
@@ -366,25 +464,34 @@ class ManagerTests(unittest.TestCase):
         self.assertTrue(shared_asset.exists())
 
     def test_subprocess_install_cancellation_reaps_child(self):
+        require_process_control(self)
         cancel, started = threading.Event(), threading.Event()
-        actual_popen = subprocess.Popen
         children, errors = [], []
         def capture(*args, **kwargs):
-            child = actual_popen(*args, **kwargs)
+            child = start_owned(*args, **kwargs)
             children.append(child); started.set(); return child
         def run():
             try:
                 run_install_command([sys.executable, '-c', 'import time; time.sleep(60)'], os.environ.copy(), cancel, lambda p: None)
             except JobCancelled:
                 errors.append('cancelled')
-        with patch('native_runtime.subprocess.Popen', capture):
-            thread = threading.Thread(target=run)
-            thread.start()
-            self.assertTrue(started.wait(2))
-            cancel.set(); thread.join(4)
-        self.assertFalse(thread.is_alive())
-        self.assertIsNotNone(children[0].poll())
-        self.assertEqual(errors, ['cancelled'])
+            except Exception as error:
+                errors.append(error)
+        try:
+            with patch('native_runtime.start_owned', capture):
+                thread = threading.Thread(target=run)
+                thread.start()
+                self.assertTrue(started.wait(3), errors)
+                cancel.set(); thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(children), 1)
+            self.assertIsNotNone(children[0].returncode)
+            self.assertEqual(errors, ['cancelled'])
+        finally:
+            cancel.set()
+            thread.join(5)
+            for child in children:
+                stop_owned(child)
 
 
 if __name__ == '__main__':

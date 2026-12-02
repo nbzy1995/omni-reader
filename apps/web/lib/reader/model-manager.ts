@@ -12,6 +12,18 @@ export interface ModelState {
   installed?: boolean;
   indeterminate?: boolean;
   error?: string;
+  phase?: string;
+  component?: string;
+  alignmentRetry?: { attempt: number; maxAttempts: number };
+  warmupTiming?: 'model' | 'forced-alignment' | 'verified-passage';
+  counts?: { completed: number; total: number; unit: string };
+  failure?: {
+    code?: string;
+    phase?: string;
+    component?: string;
+    diagnostics?: string;
+    python?: string;
+  };
   capabilities?: Partial<Record<Exclude<ModelAction, 'retry'>, boolean>>;
   precision?: string;
   voices?: string[];
@@ -31,8 +43,24 @@ interface NativeState {
   state: Exclude<ModelStatus, 'checking'>;
   installed: boolean;
   ready: boolean;
-  progress?: { completed?: number; total?: number; phase?: string; unit?: string } | null;
-  error?: { code?: string; message?: string } | null;
+  warmupTiming?: ModelState['warmupTiming'] | null;
+  progress?: {
+    completed?: number;
+    total?: number;
+    phase?: string;
+    component?: string;
+    unit?: string;
+    attempt?: number;
+    maxAttempts?: number;
+  } | null;
+  error?: {
+    code?: string;
+    message?: string;
+    phase?: string;
+    component?: string;
+    diagnostics?: string;
+    environment?: { python?: string };
+  } | null;
   capabilities?: ModelState['capabilities'];
   precision?: string;
   voices?: unknown;
@@ -41,6 +69,7 @@ interface NativeState {
 }
 
 const nativeIds = new Set(['kokoro', 'qwen3-0.6b', 'qwen3-1.7b']);
+const installRepairCodes = new Set(['RUNTIME_PYTHON_UNSUPPORTED', 'VERIFIER_UNAVAILABLE']);
 const nativeStates = new Set([
   'not-installed',
   'installing',
@@ -57,9 +86,24 @@ class NativeModelError extends Error {
     message: string,
     readonly code?: string,
     readonly status?: number,
+    readonly failure?: ModelState['failure'],
   ) {
     super(message);
   }
+}
+
+function readFailure(value: unknown): ModelState['failure'] {
+  if (!value || typeof value !== 'object') return undefined;
+  const error = value as NonNullable<NativeState['error']>;
+  const text = (value: unknown, limit = 100) =>
+    typeof value === 'string' ? value.slice(0, limit) : undefined;
+  return {
+    code: text(error.code),
+    phase: text(error.phase),
+    component: text(error.component),
+    diagnostics: text(error.diagnostics, 12_000),
+    python: text(error.environment?.python),
+  };
 }
 interface Mutation {
   action: Exclude<ModelAction, 'retry'>;
@@ -97,6 +141,8 @@ function readState(body: unknown, model: string): ModelState {
     typeof total === 'number' &&
     Number.isFinite(total) &&
     total > 0;
+  const text = (value: unknown, limit = 100) =>
+    typeof value === 'string' ? value.slice(0, limit) : undefined;
   const job = raw.activeJob;
   const activeJob =
     job &&
@@ -107,9 +153,25 @@ function readState(body: unknown, model: string): ModelState {
     typeof job.cancellable === 'boolean'
       ? job
       : undefined;
+  const attempt = raw.progress?.attempt;
+  const maxAttempts = raw.progress?.maxAttempts;
+  const alignmentRetry =
+    raw.progress?.phase === 'alignment' &&
+    Number.isSafeInteger(attempt) &&
+    Number.isSafeInteger(maxAttempts) &&
+    attempt! > 0 &&
+    maxAttempts! >= attempt! &&
+    maxAttempts! <= 100
+      ? { attempt: attempt!, maxAttempts: maxAttempts! }
+      : undefined;
   return {
     model,
     status: raw.state as ModelStatus,
+    warmupTiming:
+      raw.state === 'ready' &&
+      ['model', 'forced-alignment', 'verified-passage'].includes(raw.warmupTiming ?? '')
+        ? (raw.warmupTiming as ModelState['warmupTiming'])
+        : undefined,
     installed: raw.installed,
     activeJob,
     action: activeJob?.model === model ? activeJob.action : undefined,
@@ -118,6 +180,22 @@ function readState(body: unknown, model: string): ModelState {
     persistent: true,
     totalBytes: raw.progress?.unit === 'bytes' && known ? total : undefined,
     error: typeof raw.error?.message === 'string' ? raw.error.message : undefined,
+    phase: text(raw.progress?.phase),
+    component: text(raw.progress?.component),
+    alignmentRetry,
+    retryAction:
+      raw.state === 'error' && installRepairCodes.has(raw.error?.code || '')
+        ? 'install'
+        : undefined,
+    counts:
+      known && typeof raw.progress?.unit === 'string'
+        ? {
+            completed: Math.max(0, Math.min(total!, completed!)),
+            total: total!,
+            unit: raw.progress.unit,
+          }
+        : undefined,
+    failure: readFailure(raw.error),
     capabilities: raw.capabilities,
     precision: typeof raw.precision === 'string' ? raw.precision : undefined,
     voices: Array.isArray(raw.voices)
@@ -176,20 +254,18 @@ export class NativeModelManager {
           throw new Error('Update the local runtime to manage models here.');
         const detail =
           body && typeof body === 'object' && 'detail' in body ? body.detail : undefined;
-        const code =
-          body &&
-          typeof body === 'object' &&
-          'error' in body &&
-          body.error &&
-          typeof body.error === 'object' &&
-          'code' in body.error &&
-          typeof body.error.code === 'string'
-            ? body.error.code
-            : undefined;
+        const rawError =
+          body && typeof body === 'object' && 'error' in body ? body.error : undefined;
+        const failure = readFailure(rawError);
         throw new NativeModelError(
-          typeof detail === 'string' ? detail : 'The local runtime could not complete this action.',
-          code,
+          typeof detail === 'string'
+            ? detail
+            : typeof rawError?.message === 'string'
+              ? rawError.message
+              : 'The local runtime could not complete this action.',
+          failure?.code,
           response.status,
+          failure,
         );
       }
       return readState(body, settings.model);
@@ -322,6 +398,7 @@ export class NativeModelManager {
         progress: 0,
         indeterminate: true,
         error: undefined,
+        failure: undefined,
         retryAction: undefined,
         action,
         activeJob: action === 'install' || action === 'load' ? undefined : this.last?.activeJob,
@@ -359,7 +436,7 @@ export class NativeModelManager {
         (next.activeJob?.model === selection.settings.model ? next.activeJob.action : undefined);
       while (isCurrent()) {
         if (next.status === 'error' && observedAction)
-          next = { ...next, retryAction: observedAction };
+          next = { ...next, retryAction: next.retryAction || observedAction };
         this.last = next;
         selection.update(next);
         if (!busy(next)) return;
@@ -382,6 +459,7 @@ export class NativeModelManager {
         action: undefined,
         retryAction: action,
         error,
+        failure: cause instanceof NativeModelError ? cause.failure : undefined,
         capabilities: previousState?.capabilities ?? this.last?.capabilities,
       };
       selection.update(this.last);

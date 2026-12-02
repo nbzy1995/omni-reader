@@ -30,6 +30,25 @@ The `phonemizer` package embeds a precompiled eSpeak worker and language data. I
 
 Other npm and Python dependencies retain their own package licenses. The root lockfile and the companion's requirements files identify the installed packages; this document is an attribution map for vendored code and distributed assets, not a complete software bill of materials.
 
+## Optional native benchmark dependencies
+
+The [MLX core dependency lock](apps/companion/benchmarks/mlx-core-requirements.lock)
+contains package/version/hash metadata exported from
+[MLX Audio's upstream lock](https://github.com/Neywa-Labs/mlx-audio/blob/03b461e13f5569d18df085974dd1ac067b2897ff/uv.lock)
+at commit `03b461e13f5569d18df085974dd1ac067b2897ff`. MLX Audio identifies its project
+license as MIT in its pinned
+[package metadata](https://github.com/Neywa-Labs/mlx-audio/blob/03b461e13f5569d18df085974dd1ac067b2897ff/pyproject.toml).
+The [build dependency lock](apps/companion/benchmarks/mlx-build-requirements.lock)
+records setuptools 84.2.1 and wheel 0.48.0 with their published PyPI wheel hashes.
+Export provenance, exact lock hashes and the isolated installation recipe are in
+the [companion README](apps/companion/README.md#prepare-the-qwen-mlx-environment-once).
+
+These metadata files do not bundle the upstream runtimes or their model weights.
+Each installed dependency retains its own license; MLX Audio's MIT declaration
+does not relicense its dependencies. The opt-in SGLang source build likewise
+retains its upstream source, dependency and model terms. Benchmark preparation
+does not change the app's production runtime or browser model assets.
+
 ## Model assets
 
 The upstream model cards below declare Apache-2.0. Pinned revisions, file identities, and download verification are recorded in the [browser manifest](apps/web/assets/models/kokoro/manifest.json), [browser provenance](apps/web/assets/models/kokoro/PROVENANCE.md), [Kitten notice](apps/web/lib/reader/vendor/KITTEN-NOTICE.md), and [native model provenance](apps/companion/model-provenance.json).
@@ -49,10 +68,10 @@ Keep the model licenses and accompanying frontend/data notices when distributing
 
 The samples are Lewis Carroll's _Alice's Adventures in Wonderland_, with John Tenniel's illustrations in the Standard Ebooks edition. They are outside Omni Reader's MIT code license.
 
-| Asset                       | Provenance and terms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Optional full EPUB          | [Standard Ebooks edition](https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/john-tenniel). Standard Ebooks describes the underlying text/art as believed to be in the U.S. public domain and dedicates its own work through CC0; see its [public-domain policy](https://standardebooks.org/about/standard-ebooks-and-the-public-domain). The downloader pins the file size and SHA-256 in [fetch-sample-epub.py](apps/web/scripts/fetch-sample-epub.py).                                       |
-| Included full PDF           | Project Gutenberg [ebook 11](https://www.gutenberg.org/ebooks/11), converted to TeX/PDF by Carlos Campani. Historical file: [alice30.pdf](https://www.gutenberg.org/files/11/old/old/alice30.pdf), recovered through a [Gutenberg collection mirror](https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/1/11/old/old/alice30.pdf). The PDF retains its original attribution and Project Gutenberg distribution terms. SHA-256: `49c843b5e09a9f759781514b49b802e6981baec57bf8873c6404d1111448878e`. |
-| Included plain-text excerpt | An opening excerpt of Lewis Carroll's work, used for small import and narration checks. It is book text, not an audio recording.                                                                                                                                                                                                                                                                                                                                                                                             |
+| Asset                       | Provenance and terms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Optional full EPUB          | [Standard Ebooks edition](https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/john-tenniel). Standard Ebooks describes the underlying text/art as believed to be in the U.S. public domain and dedicates its own work through CC0; see its [public-domain policy](https://standardebooks.org/about/standard-ebooks-and-the-public-domain). The unchanged pinned file size and SHA-256 are in the [sample manifest](apps/web/assets/samples/manifest.json), checked by [fetch-sample-epub.py](apps/web/scripts/fetch-sample-epub.py). |
+| Included full PDF           | Project Gutenberg [ebook 11](https://www.gutenberg.org/ebooks/11), converted to TeX/PDF by Carlos Campani. Historical file: [alice30.pdf](https://www.gutenberg.org/files/11/old/old/alice30.pdf), recovered through a [Gutenberg collection mirror](https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/1/11/old/old/alice30.pdf). The PDF retains its original attribution and Project Gutenberg distribution terms. SHA-256: `49c843b5e09a9f759781514b49b802e6981baec57bf8873c6404d1111448878e`.                                     |
+| Included plain-text excerpt | An opening excerpt of Lewis Carroll's work, used for small import and narration checks. It is book text, not an audio recording.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 The sample EPUB source specifically cautions that public-domain status can differ outside the United States. Preserve the original PDF's embedded terms and the edition's attribution when redistributing sample files. User-imported books and generated private narration are not part of the repository's sample collection.

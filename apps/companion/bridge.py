@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from model_manager import MANAGER, ManagerError
+from diagnostics import runtime_facts
 
 ALLOWED_ORIGINS = [value.strip() for value in os.getenv(
     'CADENCE_ALLOWED_ORIGINS',
@@ -46,7 +47,7 @@ async def require_allowed_origin(request: Request, call_next):
 
 @app.exception_handler(ManagerError)
 async def manager_error(_request: Request, exc: ManagerError):
-    return JSONResponse({'detail': str(exc), 'error': {'code': exc.code, 'message': str(exc)}},
+    return JSONResponse({'detail': str(exc), 'error': exc.as_dict()},
                         status_code=exc.status, headers={'Retry-After': '1'} if exc.status == 429 else None)
 
 
@@ -77,7 +78,8 @@ class ModelActionRequest(BaseModel):
 def health():
     return {'ok': True, 'service': 'Cadence local speech', 'version': '0.2.0',
             'allowedOrigins': ALLOWED_ORIGINS, 'modelManager': True,
-            'managerVersion': 1, 'singleResidentModel': True, 'idleUnload': False}
+            'managerVersion': 1, 'singleResidentModel': True, 'idleUnload': False,
+            'environment': runtime_facts()}
 
 
 @app.get('/v1/models')

@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Plus,
@@ -48,8 +48,35 @@ import { prepareHostedVoice } from '@/lib/reader/provider';
 import { ModelControls } from '@/components/model-controls';
 import { PlaybackEvidence } from '@/components/playback-evidence';
 import { ReadingOutline } from '@/components/reading-outline';
+import { PaneResizeHandle } from '@/components/pane-resize-handle';
+import { AudioBufferTrack } from '@/components/audio-buffer-track';
+import {
+  buildPages,
+  pageForWord,
+  readingAnchor,
+  isSectionStart,
+  blockPageSlice,
+  pageForUnindexedBlock,
+  sourceTitleBlock,
+  type ReaderPage,
+} from '@/lib/reader/presentation';
+import {
+  DEFAULT_READER_PREFERENCES,
+  READER_PREFERENCES_KEY,
+  READING_FONTS,
+  readReaderPreferences,
+  type ReaderPreferences,
+  type PaneName,
+  type ReadingFont,
+} from '@/lib/reader/preferences';
+import { newPageGesture, pageWheelGesture } from '@/lib/reader/page-gestures';
 import { removePreparedDocument } from '@/lib/reader/prepared-audio';
 import { NativeModelManager, type ModelAction, type ModelState } from '@/lib/reader/model-manager';
+import {
+  defaultNativeEndpoint,
+  endpointsForMode,
+  restoreNativeEndpoint,
+} from '@/lib/reader/native-endpoint';
 import {
   BROWSER_VOICE_MODELS,
   browserVoicesForModel,
@@ -62,17 +89,12 @@ import {
   cancelBrowserVoiceInstallation,
   type BrowserVoiceState,
 } from '@/lib/reader/browser-voice';
-import type {
-  ReadingDocument,
-  LibraryRecord,
-  DocumentIndex,
-  ReadingBlock,
-  ReadingUnit,
-} from '@/lib/reader/types';
+import type { ReadingDocument, LibraryRecord, ReadingBlock, ReadingUnit } from '@/lib/reader/types';
 
 const DEFAULT_SETTINGS: PlayerSettings = {
   mode: 'browser',
   endpoint: 'http://127.0.0.1:8765',
+  nativeEndpoint: defaultNativeEndpoint(),
   model: 'kokoro-q8',
   voice: 'af_heart',
   systemVoice: '',
@@ -81,11 +103,6 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   instruction: '',
 };
 const BASE_STATE: PlaybackState = { status: 'idle', word: 0, timing: 'Ready', elapsed: 0 };
-interface ReaderPage {
-  section: number;
-  start: number;
-  end: number;
-}
 interface HostedVoices {
   available: boolean;
   models: { id: string; label: string }[];
@@ -99,37 +116,6 @@ function emptyVoiceState(model: string): BrowserVoiceState {
     downloadedBytes: 0,
     totalBytes: BROWSER_VOICE_MODELS.find((item) => item.id === model)?.bytes || 0,
   };
-}
-function buildPages(doc: ReadingDocument, index: DocumentIndex, budget: number): ReaderPage[] {
-  const pages: ReaderPage[] = [];
-  doc.sections.forEach((s, section) => {
-    const start = index.sectionStarts[section];
-    const end =
-      section + 1 < doc.sections.length ? index.sectionStarts[section + 1] : index.words.length;
-    if (start === end) {
-      pages.push({ section, start, end });
-      return;
-    }
-    for (let pos = start; pos < end;) {
-      let stop = Math.min(pos + budget, end);
-      if (stop < end) {
-        for (let j = stop; j > pos + budget * 0.7; j--)
-          if (/[.!?][”’"')]*$/.test(index.words[j - 1].text)) {
-            stop = j;
-            break;
-          }
-      }
-      pages.push({ section, start: pos, end: stop });
-      pos = stop;
-    }
-  });
-  return pages;
-}
-function pageForWord(pages: ReaderPage[], word: number) {
-  return Math.max(
-    0,
-    pages.findIndex((p) => word >= p.start && word < p.end),
-  );
 }
 function readableTime(s: number) {
   return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -159,6 +145,15 @@ export default function ReaderApp() {
   });
   const [preparationQueue, setPreparationQueue] = useState<PreparationQueueState>({ units: [] });
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [readerPreferences, setReaderPreferences] = useState<ReaderPreferences>(
+    DEFAULT_READER_PREFERENCES,
+  );
+  const [typographyOpen, setTypographyOpen] = useState(false);
+  const [epubAvailable, setEpubAvailable] = useState<boolean | null>(null);
+  const [pageDirection, setPageDirection] = useState(1);
+  const typographyControl = useRef<HTMLDivElement>(null);
+  const typographyButton = useRef<HTMLButtonElement>(null);
+  const smallerTypeButton = useRef<HTMLButtonElement>(null);
   const [ready, setReady] = useState(false),
     [records, setRecords] = useState<LibraryRecord[]>([]),
     [activeId, setActiveId] = useState('alice-sample');
@@ -166,7 +161,6 @@ export default function ReaderApp() {
     [settings, setSettings] = useState<PlayerSettings>(DEFAULT_SETTINGS),
     [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [viewPage, setViewPage] = useState(0),
-    [fontSize, setFontSize] = useState(21),
     [budget, setBudget] = useState(160),
     [follow, setFollow] = useState(true),
     [dark, setDark] = useState(false),
@@ -178,8 +172,7 @@ export default function ReaderApp() {
   const [busy, setBusy] = useState(''),
     [notice, setNotice] = useState(''),
     [error, setError] = useState(''),
-    [voiceOpen, setVoiceOpen] = useState(true),
-    [tocTab, setTocTab] = useState<'contents' | 'bookmarks'>('contents');
+    [voiceOpen, setVoiceOpen] = useState(true);
   const [history, setHistory] = useState<number[]>([]),
     [searchOpen, setSearchOpen] = useState(false),
     [query, setQuery] = useState(''),
@@ -223,6 +216,17 @@ export default function ReaderApp() {
   const pages = useMemo(() => (doc ? buildPages(doc, index, budget) : []), [doc, index, budget]);
   const page = pages[viewPage] || pages[0];
   const section = doc && page ? doc.sections[page.section] : undefined;
+  const fontSize = readerPreferences.fontSize;
+  const readingFont = READING_FONTS.find((font) => font.id === readerPreferences.fontFamily)!;
+  const titleBlock = doc && page ? sourceTitleBlock(doc, page.section) : undefined;
+  const presentation = useRef<{
+    doc?: string;
+    pages: ReaderPage[];
+    viewPage: number;
+    word: number;
+  }>({ pages: [], viewPage: 0, word: 0 });
+  const wheelGesture = useRef(newPageGesture());
+  const pageTurn = useRef<(direction: number) => void>(() => {});
   const readingUnit = readingUnitAt(units, state.word);
   const visibleUnit = readingUnitAt(
     units,
@@ -378,12 +382,7 @@ export default function ReaderApp() {
             : model.startsWith('qwen')
               ? 'Ryan'
               : 'af_heart',
-      endpoint:
-        nextMode === 'hosted'
-          ? '/api/voice'
-          : nextMode === 'bridge' && current.endpoint === '/api/voice'
-            ? 'http://127.0.0.1:8765'
-            : current.endpoint,
+      ...endpointsForMode(current, nextMode),
     }));
   };
   const runModelAction = (action: ModelAction) => {
@@ -606,14 +605,24 @@ export default function ReaderApp() {
         if (activeId === 'alice-demo') activeId = 'alice-sample';
         const stored = localStorage.getItem('cadence:settings');
         if (stored) {
-          const restored = { ...DEFAULT_SETTINGS, ...JSON.parse(stored) };
+          const parsed = JSON.parse(stored);
+          const restored = {
+            ...DEFAULT_SETTINGS,
+            ...parsed,
+            nativeEndpoint: restoreNativeEndpoint(parsed),
+          };
+          if (restored.mode === 'bridge' && typeof parsed?.endpoint !== 'string')
+            restored.endpoint = restored.nativeEndpoint;
           if (!['browser', 'hosted', 'system', 'bridge'].includes(restored.mode))
             restored.mode = 'browser';
           if (typeof restored.model !== 'string' || !restored.model.trim())
             restored.model = 'Unknown model';
           setSettings(restored);
         }
-        setFontSize(Number(localStorage.getItem('cadence:font')) || 21);
+        const presentationSettings = readReaderPreferences(localStorage);
+        setReaderPreferences(presentationSettings);
+        setFocus(presentationSettings.sidebarHidden);
+        setVoiceOpen(!presentationSettings.voiceHidden);
         setDark(localStorage.getItem('cadence:theme') === 'dark');
       } catch {}
       saved = saved.map((r) => {
@@ -655,10 +664,15 @@ export default function ReaderApp() {
       setState(BASE_STATE);
       return;
     }
-    player.current.load(doc, index, active?.position || 0);
+    const restoredWord = active?.position || 0;
+    const restoredPage = pageForWord(pages, restoredWord);
+    // A document load and its first measured reflow can commit together. Seed the
+    // anchor from the saved source position before the resize effect runs.
+    presentation.current = { doc: doc.id, pages, viewPage: restoredPage, word: restoredWord };
+    player.current.load(doc, index, restoredWord);
     setHistory([]);
     setDisplaySection(null);
-    setViewPage(pageForWord(pages, active?.position || 0));
+    setViewPage(restoredPage);
     try {
       localStorage.setItem('cadence:active', doc.id);
     } catch {}
@@ -679,37 +693,98 @@ export default function ReaderApp() {
       setDisplaySection(null);
       setViewPage(pageForWord(pages, state.word));
     }
-  }, [state.word, state.status, doc?.id, pages, follow]);
+  }, [state.word, state.status, doc?.id, follow]);
+  useLayoutEffect(() => {
+    const previous = presentation.current;
+    let nextPage = viewPage;
+    if (previous.doc === doc?.id && previous.pages !== pages) {
+      const anchor = readingAnchor(previous.pages[previous.viewPage], previous.word);
+      nextPage = pageForWord(pages, anchor.word, anchor.section);
+      setViewPage(nextPage);
+    }
+    presentation.current = { doc: doc?.id, pages, viewPage: nextPage, word: state.word };
+  }, [pages, viewPage, doc?.id, state.word]);
   useEffect(() => {
-    if (displaySection === null) setViewPage(pageForWord(pages, state.word));
-    else
-      setViewPage(
-        Math.max(
-          0,
-          pages.findIndex((p) => p.section === displaySection),
-        ),
-      );
-  }, [budget]);
+    sheet.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [viewPage, doc?.id]);
   useEffect(() => {
     const el = sheet.current;
     if (!el) return;
     const update = () => {
       const r = el.getBoundingClientRect();
       const lines = Math.max(3, (r.height - 150) / (fontSize * 1.8));
-      const chars = Math.max(22, (Math.min(r.width, 760) - 100) / (fontSize * 0.53));
+      const chars = Math.max(22, (Math.min(r.width, 760) - 100) / (fontSize * readingFont.width));
       setBudget(Math.max(35, Math.min(270, Math.floor((lines * chars) / 6.5))));
     };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [ready, fontSize, focus, voiceOpen]);
+  }, [ready, fontSize, readingFont.id, focus, voiceOpen]);
   useEffect(() => {
+    if (!ready) return;
     try {
       localStorage.setItem('cadence:font', String(fontSize));
       localStorage.setItem('cadence:theme', dark ? 'dark' : 'light');
+      localStorage.setItem(
+        READER_PREFERENCES_KEY,
+        JSON.stringify({
+          ...readerPreferences,
+          sidebarHidden: focus,
+          voiceHidden: !voiceOpen,
+        }),
+      );
     } catch {}
-  }, [fontSize, dark]);
+  }, [readerPreferences, dark, focus, voiceOpen, ready]);
+  useEffect(() => {
+    let active = true;
+    void fetch('/samples/availability.json', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const availability = await response.json();
+        if (active && typeof availability.epub?.available === 'boolean')
+          setEpubAvailable(availability.epub.available);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!typographyOpen) return;
+    smallerTypeButton.current?.focus();
+    const outside = (event: PointerEvent) => {
+      if (!typographyControl.current?.contains(event.target as Node)) setTypographyOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [typographyOpen]);
+  useEffect(() => {
+    const surface = sheet.current;
+    if (!surface) return;
+    const onWheel = (event: WheelEvent) => {
+      const selection = window.getSelection();
+      const result = pageWheelGesture(wheelGesture.current, {
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        at: performance.now(),
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        selecting: Boolean(selection && !selection.isCollapsed),
+        interactive: Boolean(
+          (event.target as HTMLElement)?.closest(
+            'input, textarea, select, a, button, [contenteditable="true"]',
+          ),
+        ),
+      });
+      wheelGesture.current = result.state;
+      if (result.consume) event.preventDefault();
+      if (result.turn) pageTurn.current(result.turn);
+    };
+    surface.addEventListener('wheel', onWheel, { passive: false });
+    return () => surface.removeEventListener('wheel', onWheel);
+  }, [ready]);
   useEffect(() => {
     if (state.status === 'playing' && follow) {
       const el = sheet.current?.querySelector(`[data-word="${state.word}"]`);
@@ -717,7 +792,12 @@ export default function ReaderApp() {
         const bounds = el.getBoundingClientRect(),
           container = sheet.current!.getBoundingClientRect();
         if (bounds.bottom > container.bottom - 30 || bounds.top < container.top + 20)
-          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          el.scrollIntoView({
+            block: 'center',
+            behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+              ? 'instant'
+              : 'smooth',
+          });
       }
     }
   }, [state.word, follow, viewPage]);
@@ -765,7 +845,13 @@ export default function ReaderApp() {
     )
       nativeManager.current?.detach(true);
     if (patch.voice !== undefined && patch.voice !== settings.voice) setConnectionText('');
-    setSettings((s) => ({ ...s, ...patch }));
+    setSettings((s) => ({
+      ...s,
+      ...patch,
+      ...(s.mode === 'bridge' && patch.endpoint !== undefined
+        ? { nativeEndpoint: patch.endpoint }
+        : {}),
+    }));
   };
   const goTo = (word: number, play = isPlaying, saveHistory = true) => {
     if (saveHistory && word !== state.word) setHistory((h) => [...h.slice(-49), state.word]);
@@ -795,6 +881,9 @@ export default function ReaderApp() {
   const goPage = (n: number) => {
     const target = pages[Math.max(0, Math.min(n, pages.length - 1))];
     if (!target) return;
+    if (Math.max(0, Math.min(n, pages.length - 1)) === viewPage) return;
+    setMenu(null);
+    setPageDirection(n > viewPage ? 1 : -1);
     setHistory((h) => [...h.slice(-49), state.word]);
     const canStart = canStartAt(target.start);
     player.current?.seek(target.start, isPlaying && target.end > target.start && canStart);
@@ -802,6 +891,14 @@ export default function ReaderApp() {
     setDisplaySection(target.section);
     setViewPage(Math.max(0, Math.min(n, pages.length - 1)));
   };
+  pageTurn.current = (direction) => goPage(viewPage + direction);
+  const changePresentation = (patch: Partial<ReaderPreferences>) =>
+    setReaderPreferences((current) => ({ ...current, ...patch }));
+  const togglePane = (name: PaneName) =>
+    setReaderPreferences((current) => ({
+      ...current,
+      collapsed: { ...current.collapsed, [name]: !current.collapsed[name] },
+    }));
   const jumpBack = () => {
     const prev = history.at(-1);
     if (prev === undefined) return;
@@ -832,8 +929,12 @@ export default function ReaderApp() {
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
-        if (modal) setModal(null);
+        if (typographyOpen) {
+          setTypographyOpen(false);
+          typographyButton.current?.focus();
+        } else if (modal) setModal(null);
         else {
           setMenu(null);
           setVoiceOpen(false);
@@ -844,7 +945,9 @@ export default function ReaderApp() {
       }
       if (e.key === ' ' && (e.target as HTMLElement)?.closest('button')) return;
       if (
-        (e.target as HTMLElement)?.closest('input, textarea, select, [contenteditable="true"]') ||
+        (e.target as HTMLElement)?.closest(
+          'input, textarea, select, [contenteditable="true"], [role="separator"], .typography-popover',
+        ) ||
         modal
       )
         return;
@@ -1017,12 +1120,17 @@ export default function ReaderApp() {
     });
     setPaste('');
   };
+  const optionalEpubNotice =
+    'Optional EPUB fixture unavailable. Use Sample PDF or open your own EPUB.';
   const openSample = async (kind: 'epub' | 'pdf') => {
     setBusy(`Opening the sample ${kind.toUpperCase()}…`);
     setError('');
     try {
       const r = await fetch(`/samples/alice.${kind}`);
-      if (!r.ok) throw new Error('The sample file could not be loaded.');
+      if (!r.ok)
+        throw new Error(
+          kind === 'epub' ? optionalEpubNotice : 'The sample PDF could not be loaded.',
+        );
       await addDoc(
         await importFile(
           new File([await r.blob()], `Alice in Wonderland.${kind}`, {
@@ -1031,7 +1139,13 @@ export default function ReaderApp() {
         ),
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not open the sample.');
+      setError(
+        kind === 'epub'
+          ? `${optionalEpubNotice}${e instanceof Error && e.message !== optionalEpubNotice ? ` ${e.message}` : ''}`
+          : e instanceof Error
+            ? e.message
+            : 'Could not open the sample PDF.',
+      );
     } finally {
       setBusy('');
     }
@@ -1066,29 +1180,16 @@ export default function ReaderApp() {
   const renderBlock = (b: ReadingBlock, bi: number) => {
     if (!page) return null;
     const all = index.blockWords[`${page.section}:${bi}`] || [];
-    if (b.kind === 'image') {
-      let anchor: number | undefined;
-      for (let j = bi + 1; j < (doc?.sections[page.section].blocks.length || 0); j++) {
-        const next = index.blockWords[`${page.section}:${j}`];
-        if (next?.length) {
-          anchor = next[0].index;
-          break;
-        }
-      }
-      if (anchor === undefined) {
-        for (let j = bi - 1; j >= 0; j--) {
-          const prev = index.blockWords[`${page.section}:${j}`];
-          if (prev?.length) {
-            anchor = prev[prev.length - 1].index;
-            break;
-          }
-        }
-      }
-      const imagePage =
-        anchor === undefined
-          ? pages.findIndex((p) => p.section === page.section)
-          : pageForWord(pages, anchor);
-      if (viewPage !== imagePage) return null;
+    if (!all.length) {
+      const blockPage = pageForUnindexedBlock(
+        pages,
+        index,
+        page.section,
+        bi,
+        section?.blocks.length ?? 0,
+      );
+      if (viewPage !== blockPage) return null;
+      if (b.kind !== 'image') return <p key={b.id}>{b.text}</p>;
       return (
         <figure key={b.id} className="book-figure">
           <img src={b.src} alt={b.alt || 'Illustration from the book'} />
@@ -1098,17 +1199,18 @@ export default function ReaderApp() {
         </figure>
       );
     }
-    const ws = all.filter((w) => w.index >= page.start && w.index < page.end);
-    if (!ws.length) return null;
+    const fragment = blockPageSlice(b, all, page);
+    if (!fragment) return null;
+    const ws = fragment.words;
     const nodes: React.ReactNode[] = [];
-    let pos = ws[0].index === all[0]?.index ? 0 : ws[0].start;
+    let pos = fragment.start;
     for (const w of ws) {
       if (w.start > pos) nodes.push(b.text.slice(pos, w.start));
       nodes.push(
         <span
           key={w.index}
           data-word={w.index}
-          className={`word ${w.index === state.word ? 'current-word' : ''} ${query && w.text.toLocaleLowerCase().includes(query.toLocaleLowerCase()) ? 'search-word' : ''}`}
+          className={`word ${w.index === state.word && state.timingGranularity !== 'passage' ? 'current-word' : ''} ${query && w.text.toLocaleLowerCase().includes(query.toLocaleLowerCase()) ? 'search-word' : ''}`}
           role="button"
           tabIndex={w.index === state.word ? 0 : -1}
           onKeyDown={(e) => {
@@ -1118,9 +1220,15 @@ export default function ReaderApp() {
             }
           }}
           aria-label={`Read from ${w.text}`}
-          aria-current={w.index === state.word ? 'location' : undefined}
+          aria-current={
+            w.index === state.word && state.timingGranularity !== 'passage' ? 'location' : undefined
+          }
           title="Click to select · double-click to play"
-          onClick={() => goTo(w.index, false)}
+          onClick={() => {
+            const selection = window.getSelection();
+            if (selection && !selection.isCollapsed) return;
+            goTo(w.index, false);
+          }}
           onDoubleClick={() => goTo(w.index, true)}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -1136,8 +1244,16 @@ export default function ReaderApp() {
       );
       pos = w.end;
     }
-    if (ws.at(-1)?.index === all.at(-1)?.index) nodes.push(b.text.slice(pos));
-    if (b.kind === 'heading') return <h3 key={b.id}>{nodes}</h3>;
+    nodes.push(b.text.slice(pos, fragment.end));
+    if (b.kind === 'heading') {
+      if (bi === titleBlock && isSectionStart(page, index))
+        return (
+          <h1 key={b.id} className="chapter-title">
+            {nodes}
+          </h1>
+        );
+      return <h3 key={b.id}>{nodes}</h3>;
+    }
     if (b.kind === 'quote') return <blockquote key={b.id}>{nodes}</blockquote>;
     return (
       <p key={b.id} className={b.kind === 'list' ? 'list-paragraph' : undefined}>
@@ -1149,6 +1265,12 @@ export default function ReaderApp() {
   return (
     <div
       className={`cadence ${dark ? 'dark' : ''} ${focus ? 'focus-mode' : ''} ${voiceOpen ? 'voice-visible' : ''} ${libraryOpen ? 'library-open' : ''}`}
+      style={
+        {
+          '--library-width': `${readerPreferences.libraryWidth}px`,
+          '--voice-width': `${readerPreferences.voiceWidth}px`,
+        } as React.CSSProperties
+      }
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -1176,7 +1298,16 @@ export default function ReaderApp() {
           e.target.value = '';
         }}
       />
-      <aside className="sidebar">
+      <aside className="sidebar" id="library-sidebar" aria-label="Library and book navigation">
+        <PaneResizeHandle
+          label="Library panel width"
+          controls="library-sidebar"
+          orientation="vertical"
+          value={readerPreferences.libraryWidth}
+          min={220}
+          max={440}
+          onChange={(libraryWidth) => changePresentation({ libraryWidth })}
+        />
         <button
           className="icon-button mobile-library-close"
           aria-label="Close contents"
@@ -1204,96 +1335,176 @@ export default function ReaderApp() {
         >
           <Plus size={18} /> Open a book
         </button>
-        <div className="library-label">
-          <span>LIBRARY</span>
-          <span>{records.length.toString().padStart(2, '0')}</span>
-        </div>
-        <div className="book-list">
-          {records.map((r) => (
-            <div
-              className={`library-item ${r.document.id === activeId ? 'active' : ''}`}
-              key={r.document.id}
-            >
-              <button className="book-open" onClick={() => selectRecord(r.document.id)}>
-                <span className={`mini-cover ${r.document.format}`}>
-                  <BookOpen size={20} />
-                </span>
-                <span className="library-item-copy">
-                  <strong>{r.document.title}</strong>
-                  <small>
-                    {r.document.id === 'alice-sample' ? 'Sample' : r.document.format.toUpperCase()}
-                    {r.document.author && (
-                      <>
-                        {' '}
-                        <span>·</span> {r.document.author}
-                      </>
-                    )}
-                  </small>
-                </span>
-              </button>
-              <button
-                className="delete-book icon-button"
-                aria-label={`Remove ${r.document.title}`}
-                title="Remove from library"
-                onClick={() => void removeBook(r.document.id)}
-              >
-                <Trash2 size={13} />
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="sidebar-rule" />
-        <div className="toc-tabs">
+        <section className="navigation-pane">
           <button
-            className={tocTab === 'contents' ? 'selected' : ''}
-            onClick={() => setTocTab('contents')}
+            className="pane-heading"
+            aria-expanded={!readerPreferences.collapsed.library}
+            aria-controls="library-books"
+            onClick={() => togglePane('library')}
+          >
+            <BookOpen size={15} />
+            <span>Library</span>
+            <small>{records.length}</small>
+            <ChevronRight
+              size={15}
+              className={readerPreferences.collapsed.library ? '' : 'expanded'}
+            />
+          </button>
+          {!readerPreferences.collapsed.library && (
+            <>
+              <div
+                className="book-list pane-body"
+                id="library-books"
+                style={{ height: readerPreferences.libraryHeight }}
+              >
+                {records.map((r) => (
+                  <div
+                    className={`library-item ${r.document.id === activeId ? 'active' : ''}`}
+                    key={r.document.id}
+                  >
+                    <button className="book-open" onClick={() => selectRecord(r.document.id)}>
+                      <span className={`mini-cover ${r.document.format}`}>
+                        <BookOpen size={20} />
+                      </span>
+                      <span className="library-item-copy">
+                        <strong>{r.document.title}</strong>
+                        <small>
+                          {r.document.id === 'alice-sample'
+                            ? 'Sample'
+                            : r.document.format.toUpperCase()}
+                          {r.document.author && (
+                            <>
+                              {' '}
+                              <span>·</span> {r.document.author}
+                            </>
+                          )}
+                        </small>
+                      </span>
+                    </button>
+                    <button
+                      className="delete-book icon-button"
+                      aria-label={`Remove ${r.document.title}`}
+                      title="Remove from library"
+                      onClick={() => void removeBook(r.document.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <PaneResizeHandle
+                label="Library list height"
+                controls="library-books"
+                orientation="horizontal"
+                value={readerPreferences.libraryHeight}
+                min={88}
+                max={480}
+                onChange={(libraryHeight) => changePresentation({ libraryHeight })}
+              />
+            </>
+          )}
+        </section>
+        <section className="navigation-pane">
+          <button
+            className="pane-heading"
+            aria-expanded={!readerPreferences.collapsed.contents}
+            aria-controls="book-contents"
+            onClick={() => togglePane('contents')}
           >
             <List size={15} />
-            Contents
+            <span>Contents</span>
+            <ChevronRight
+              size={15}
+              className={readerPreferences.collapsed.contents ? '' : 'expanded'}
+            />
           </button>
+          {!readerPreferences.collapsed.contents && (
+            <>
+              <div
+                className="toc-list pane-body"
+                id="book-contents"
+                style={{ height: readerPreferences.contentsHeight }}
+              >
+                <ReadingOutline
+                  units={units}
+                  preparation={preparationQueue.units}
+                  activeUnitId={visibleUnit?.id}
+                  canPrepare={settings.mode !== 'system'}
+                  onSelect={(unit) => {
+                    goTo(unit.start, isPlaying);
+                    setLibraryOpen(false);
+                  }}
+                  onPrepare={requestPreparation}
+                  onCancel={(id) => player.current?.cancelUnit(id)}
+                  onPlay={(unit) => {
+                    goTo(unit.start, true);
+                    setLibraryOpen(false);
+                  }}
+                />
+              </div>
+              <PaneResizeHandle
+                label="Contents list height"
+                controls="book-contents"
+                orientation="horizontal"
+                value={readerPreferences.contentsHeight}
+                min={140}
+                max={680}
+                onChange={(contentsHeight) => changePresentation({ contentsHeight })}
+              />
+            </>
+          )}
+        </section>
+        <section className="navigation-pane">
           <button
-            className={tocTab === 'bookmarks' ? 'selected' : ''}
-            onClick={() => setTocTab('bookmarks')}
+            className="pane-heading"
+            aria-expanded={!readerPreferences.collapsed.saved}
+            aria-controls="saved-positions"
+            onClick={() => togglePane('saved')}
           >
             <Bookmark size={14} />
-            Saved
-          </button>
-        </div>
-        <div className="toc-list">
-          {tocTab === 'contents' ? (
-            <ReadingOutline
-              units={units}
-              preparation={preparationQueue.units}
-              activeUnitId={visibleUnit?.id}
-              canPrepare={settings.mode !== 'system'}
-              onSelect={(unit) => {
-                goTo(unit.start, isPlaying);
-                setLibraryOpen(false);
-              }}
-              onPrepare={requestPreparation}
-              onCancel={(id) => player.current?.cancelUnit(id)}
-              onPlay={(unit) => {
-                goTo(unit.start, true);
-                setLibraryOpen(false);
-              }}
+            <span>Saved</span>
+            <small>{active?.bookmarks.length ?? 0}</small>
+            <ChevronRight
+              size={15}
+              className={readerPreferences.collapsed.saved ? '' : 'expanded'}
             />
-          ) : active?.bookmarks.length ? (
-            active.bookmarks.map((b, i) => (
-              <button
-                key={`${b.word}-${i}`}
-                onClick={() => {
-                  goTo(b.word, false);
-                  setLibraryOpen(false);
-                }}
+          </button>
+          {!readerPreferences.collapsed.saved && (
+            <>
+              <div
+                className="toc-list pane-body"
+                id="saved-positions"
+                style={{ height: readerPreferences.savedHeight }}
               >
-                <Bookmark size={14} />
-                <span>{b.label}</span>
-              </button>
-            ))
-          ) : (
-            <p className="empty-saved">No bookmarks</p>
+                {active?.bookmarks.length ? (
+                  active.bookmarks.map((b, i) => (
+                    <button
+                      key={`${b.word}-${i}`}
+                      onClick={() => {
+                        goTo(b.word, false);
+                        setLibraryOpen(false);
+                      }}
+                    >
+                      <Bookmark size={14} />
+                      <span>{b.label}</span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="empty-saved">No bookmarks</p>
+                )}
+              </div>
+              <PaneResizeHandle
+                label="Saved list height"
+                controls="saved-positions"
+                orientation="horizontal"
+                value={readerPreferences.savedHeight}
+                min={80}
+                max={480}
+                onChange={(savedHeight) => changePresentation({ savedHeight })}
+              />
+            </>
           )}
-        </div>
+        </section>
       </aside>
       {libraryOpen && (
         <button
@@ -1319,6 +1530,8 @@ export default function ReaderApp() {
               className="icon-button"
               aria-label={focus ? 'Show library' : 'Focus mode'}
               title={focus ? 'Show library' : 'Focus mode'}
+              aria-expanded={!focus}
+              aria-controls="library-sidebar"
               onClick={() => setFocus(!focus)}
             >
               {focus ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
@@ -1349,14 +1562,76 @@ export default function ReaderApp() {
             >
               <Search size={18} />
             </button>
-            <button
-              className="type-button"
-              onClick={() => setFontSize(fontSize >= 27 ? 18 : fontSize + 3)}
-              title={`Text size: ${fontSize}px. Click to increase.`}
-              aria-label="Change text size"
-            >
-              Aa
-            </button>
+            <div className="typography-control" ref={typographyControl}>
+              <button
+                ref={typographyButton}
+                className={`type-button ${typographyOpen ? 'on' : ''}`}
+                onClick={() => setTypographyOpen(!typographyOpen)}
+                title="Appearance"
+                aria-label="Reading appearance"
+                aria-expanded={typographyOpen}
+                aria-controls="typography-popover"
+                aria-haspopup="dialog"
+              >
+                Aa
+              </button>
+              {typographyOpen && (
+                <div
+                  className="typography-popover"
+                  id="typography-popover"
+                  role="dialog"
+                  aria-label="Reading appearance"
+                  onBlur={(event) => {
+                    if (
+                      event.relatedTarget &&
+                      !event.currentTarget.parentElement?.contains(event.relatedTarget as Node)
+                    )
+                      setTypographyOpen(false);
+                  }}
+                >
+                  <div className="type-size-controls">
+                    <button
+                      ref={smallerTypeButton}
+                      aria-label="Smaller text"
+                      disabled={fontSize <= 14}
+                      onClick={() => changePresentation({ fontSize: Math.max(14, fontSize - 1) })}
+                    >
+                      A
+                    </button>
+                    <output aria-label="Text size" aria-live="polite">
+                      {fontSize} px
+                    </output>
+                    <button
+                      aria-label="Larger text"
+                      disabled={fontSize >= 40}
+                      onClick={() => changePresentation({ fontSize: Math.min(40, fontSize + 1) })}
+                    >
+                      A
+                    </button>
+                  </div>
+                  <label htmlFor="reading-font">Font</label>
+                  <select
+                    id="reading-font"
+                    value={readerPreferences.fontFamily}
+                    onChange={(event) =>
+                      changePresentation({ fontFamily: event.target.value as ReadingFont })
+                    }
+                  >
+                    {READING_FONTS.map((font) => (
+                      <option key={font.id} value={font.id}>
+                        {font.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="type-reset"
+                    onClick={() => changePresentation({ fontSize: 21, fontFamily: 'georgia' })}
+                  >
+                    Reset appearance
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               className="icon-button"
               aria-label={dark ? 'Light theme' : 'Dark theme'}
@@ -1369,6 +1644,8 @@ export default function ReaderApp() {
             <button
               className={`voice-toggle ${voiceOpen ? 'on' : ''}`}
               onClick={() => setVoiceOpen(!voiceOpen)}
+              aria-expanded={voiceOpen}
+              aria-controls="voice-panel"
             >
               <Settings2 size={16} />
               <span>Voice settings</span>
@@ -1467,8 +1744,37 @@ export default function ReaderApp() {
         <main
           className="reader-sheet"
           ref={sheet}
-          style={{ '--reading-size': `${fontSize}px` } as React.CSSProperties}
+          aria-label="Reading surface"
+          style={
+            {
+              '--reading-size': `${fontSize}px`,
+              '--reading-font': readingFont.family,
+              '--page-enter-x': `${pageDirection * 14}px`,
+            } as React.CSSProperties
+          }
         >
+          {ready && doc && (
+            <div className="page-edge-controls">
+              <button
+                className="page-edge previous"
+                aria-label="Turn to previous page"
+                title="Previous page"
+                disabled={viewPage <= 0}
+                onClick={() => goPage(viewPage - 1)}
+              >
+                <ChevronLeft size={19} />
+              </button>
+              <button
+                className="page-edge next"
+                aria-label="Turn to next page"
+                title="Next page"
+                disabled={viewPage >= pages.length - 1}
+                onClick={() => goPage(viewPage + 1)}
+              >
+                <ChevronRight size={19} />
+              </button>
+            </div>
+          )}
           {!ready ? (
             <div className="reader-loading">
               <LoaderCircle className="spin" />
@@ -1482,27 +1788,54 @@ export default function ReaderApp() {
                 <Plus size={18} />
                 Choose a file or URL
               </button>
+              {epubAvailable === false && (
+                <p className="sample-unavailable">{optionalEpubNotice}</p>
+              )}
               <div className="sample-actions">
-                <button onClick={() => void openSample('epub')}>Sample EPUB</button>
+                <button
+                  disabled={epubAvailable === false}
+                  title={epubAvailable === false ? optionalEpubNotice : undefined}
+                  onClick={() => void openSample('epub')}
+                >
+                  Sample EPUB
+                </button>
                 <button onClick={() => void openSample('pdf')}>Sample PDF</button>
               </div>
             </div>
           ) : (
-            <article className="book-page" data-testid="reader-page">
-              <div className="chapter-eyebrow">
-                {doc.format === 'pdf'
-                  ? `PDF · ${section?.title}`
-                  : doc.author || doc.format.toUpperCase()}
-                <span className="eyebrow-rule" />
-              </div>
-              <h1 className="chapter-title">{section?.title}</h1>
+            <article
+              key={`${doc.id}:${page?.section}:${page?.start}`}
+              className="book-page"
+              data-testid="reader-page"
+              data-page-start={page?.start}
+              data-page-end={page?.end}
+              data-section={page?.section}
+            >
+              {page && isSectionStart(page, index) && (
+                <div className="chapter-eyebrow">
+                  {doc.format === 'pdf'
+                    ? `PDF · ${section?.title}`
+                    : doc.author || doc.format.toUpperCase()}
+                  <span className="eyebrow-rule" />
+                </div>
+              )}
+              {page && isSectionStart(page, index) && titleBlock === undefined && (
+                <h1 className="chapter-title">{section?.title}</h1>
+              )}
 
               <div className="source-text" data-testid="source-text">
                 {section?.blocks.map(renderBlock)}
               </div>
               {doc.id === 'alice-sample' && viewPage === pages.length - 1 && (
                 <div className="sample-ending">
-                  <button onClick={() => void openSample('epub')}>
+                  {epubAvailable === false && (
+                    <p className="sample-unavailable">{optionalEpubNotice}</p>
+                  )}
+                  <button
+                    disabled={epubAvailable === false}
+                    title={epubAvailable === false ? optionalEpubNotice : undefined}
+                    onClick={() => void openSample('epub')}
+                  >
                     Open full EPUB
                     <ChevronRight size={15} />
                   </button>
@@ -1533,7 +1866,17 @@ export default function ReaderApp() {
         ) : null}
       </div>
       {voiceOpen && (
-        <aside className="voice-panel">
+        <aside className="voice-panel" id="voice-panel" aria-label="Voice settings">
+          <PaneResizeHandle
+            label="Voice panel width"
+            controls="voice-panel"
+            orientation="vertical"
+            reverse
+            value={readerPreferences.voiceWidth}
+            min={250}
+            max={440}
+            onChange={(voiceWidth) => changePresentation({ voiceWidth })}
+          />
           <div className="panel-heading">
             <span>
               <Headphones size={18} />
@@ -1850,17 +2193,6 @@ export default function ReaderApp() {
       )}
       <footer className="player">
         <div className="book-progress">
-          <div className="saved-audio-track" aria-hidden="true">
-            {readyUnits.map((unit) => (
-              <span
-                key={unit.id}
-                style={{
-                  left: `${(unit.start / Math.max(1, index.words.length)) * 100}%`,
-                  width: `${((unit.end - unit.start) / Math.max(1, index.words.length)) * 100}%`,
-                }}
-              />
-            ))}
-          </div>
           <input
             aria-label="Book position"
             type="range"
@@ -1873,6 +2205,7 @@ export default function ReaderApp() {
             onChange={(e) => goTo(Number(e.target.value), isPlaying)}
           />
         </div>
+        <AudioBufferTrack buffer={state.buffer} word={state.word} seconds={state.bufferedSeconds} />
         <div className="player-inner">
           <div className="now-playing">
             <span className={`playing-art ${isPlaying ? 'animate' : ''}`}>
@@ -2016,14 +2349,17 @@ export default function ReaderApp() {
           data-synthesis-requests={state.synthesisRequests || 0}
           data-chapter-elapsed={state.chapterElapsed}
           data-timing={state.timing}
+          data-timing-granularity={state.timingGranularity}
           data-status={state.status}
         >
           <span role="status" className={state.status === 'playing' ? 'active' : ''}>
             <span />
             {state.status === 'loading'
-              ? state.timing.toLowerCase().includes('buffer')
-                ? 'Buffering…'
-                : 'Loading audio…'
+              ? state.timing === 'Audio suspended'
+                ? 'Audio suspended'
+                : state.timing.toLowerCase().includes('buffer')
+                  ? 'Buffering…'
+                  : 'Loading audio…'
               : state.status === 'playing'
                 ? 'Playing'
                 : state.status === 'paused'
@@ -2057,10 +2393,14 @@ export default function ReaderApp() {
                                     : 'Runtime unavailable'
                             : 'Ready'}
             {(state.chapterElapsed ?? state.elapsed) > 0 &&
-              ` · ${readableTime(state.chapterElapsed ?? state.elapsed)}`}
+              ` · ${readableTime(state.chapterElapsed ?? state.elapsed)}${state.elapsedOriginWord !== undefined ? ` since word ${state.elapsedOriginWord + 1}` : ''}`}
           </span>
+          {state.timingGranularity === 'passage' && (
+            <span data-testid="timing-limitation">Passage audio · no word timing</span>
+          )}
           <span data-testid="position-label">
-            Word {index.words.length ? state.word + 1 : 0} / {index.words.length.toLocaleString()}
+            {state.timingGranularity === 'passage' ? 'Passage starts at word' : 'Word'}{' '}
+            {index.words.length ? state.word + 1 : 0} / {index.words.length.toLocaleString()}
           </span>
         </div>
       </footer>
@@ -2172,7 +2512,13 @@ export default function ReaderApp() {
                       <em>EPUB · PDF · TXT · HTML · up to 60 MB</em>
                     </button>
                     <div className="modal-samples">
-                      <button onClick={() => void openSample('epub')}>Sample EPUB</button>
+                      <button
+                        disabled={epubAvailable === false}
+                        title={epubAvailable === false ? optionalEpubNotice : undefined}
+                        onClick={() => void openSample('epub')}
+                      >
+                        Sample EPUB
+                      </button>
                       <button onClick={() => void openSample('pdf')}>Sample PDF</button>
                     </div>
                   </>

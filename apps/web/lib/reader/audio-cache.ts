@@ -1,4 +1,6 @@
 import type { NarrationAudio, WordTiming } from './types';
+import { validateVerifiedPassage } from './verified-passage';
+import { inspectPcm } from './audio-integrity';
 
 const DATABASE = 'cadence-audio-v1';
 const STORE = 'prepared';
@@ -352,11 +354,56 @@ export async function audioInfo(audio: Blob): Promise<PcmAudioInfo> {
   return info;
 }
 
+/** Inspect integer PCM directly without a second decoded whole-passage allocation. */
+export async function inspectNarrationPcm(audio: Blob, sourceText: string, timings: WordTiming[]) {
+  const info = await parsePcmWav(audio);
+  const payload = new Blob(info.ranges.map((range) => audio.slice(range.start, range.end)));
+  const data = new DataView(await payload.arrayBuffer());
+  const bytes = info.bitsPerSample / 8;
+  return inspectPcm(
+    {
+      ...info,
+      sample(frame, channel) {
+        const offset = frame * info.blockAlign + channel * bytes;
+        switch (info.bitsPerSample) {
+          case 8:
+            return (data.getUint8(offset) - 128) / 128;
+          case 16:
+            return data.getInt16(offset, true) / 32768;
+          case 24: {
+            const integer =
+              data.getUint8(offset) |
+              (data.getUint8(offset + 1) << 8) |
+              (data.getInt8(offset + 2) << 16);
+            return integer / 8388608;
+          }
+          default:
+            return data.getInt32(offset, true) / 2147483648;
+        }
+      },
+    },
+    sourceText,
+    timings,
+  );
+}
+
 /** Join original PCM frames with no resampling, trimming, time warping, or added silence. */
 export async function combineNarrationParts(
   parts: { result: NarrationAudio; charOffset: number }[],
 ): Promise<NarrationAudio> {
   if (!parts.length) throw new Error('There are no narration passages to prepare.');
+  if (parts.some(({ result }) => result.timing === 'verified-passage')) {
+    // A verifier approved this exact clip. Keep its bytes and provenance intact;
+    // joining clips would need an explicit collection, not invented boundaries.
+    if (parts.length !== 1 || parts[0].charOffset !== 0)
+      throw new Error('Verified passage audio must retain its complete original clip.');
+    const result = parts[0].result;
+    await validateVerifiedPassage(result);
+    const info = await parsePcmWav(result.audio);
+    if (Math.abs(info.duration - result.duration) > 1 / info.sampleRate)
+      throw new Error('Verified passage duration does not match its audio.');
+    return { ...result, duration: info.duration };
+  }
   const parsed: ParsedWav[] = [];
   const audioSlices: Blob[] = [];
   const timings: WordTiming[] = [];
@@ -409,7 +456,8 @@ export async function combineNarrationParts(
       previousCharacterEnd = charEnd;
     }
     if (result.timing === 'none' || !result.timings.length) missingTiming = true;
-    else modes.add(result.timing);
+    else if (result.timing === 'model' || result.timing === 'forced-alignment')
+      modes.add(result.timing);
     for (const range of info.ranges) audioSlices.push(result.audio.slice(range.start, range.end));
     totalFrames += info.frames;
     totalBytes += info.dataBytes;

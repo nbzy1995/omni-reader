@@ -26,6 +26,10 @@ Pronunciation frontends can normalize numbers and punctuation for a model, but r
 
 Browser Kokoro maps model duration output through its phoneme frontend. Kitten uses decoder durations with its source mapping. Native Qwen uses a separately loaded forced aligner. System speech relies on browser boundary events. Each path has different error sources; runtime readiness does not establish alignment or arbitrary-text pronunciation quality.
 
+Qwen alignment input exposes punctuation-separated lexemes to the aligner's whitespace tokenizer while retaining the original TTS source and UTF-16 mapping. The strict mapper checks all source coverage and other invalid intervals before treating a word interval as collapsed. Bounded same-PCM re-alignment may restore real word timestamps; it never interpolates them.
+
+When all retries still collapse, independent unprompted English ASR agreement can permit `verified-passage` audio. Its empty word-timing list, full source range and exact source/WAV hashes form a separate transport/storage contract. The original clip is retained intact, with no inferred sentence boundaries. The reader labels **Passage audio · no word timing**, holds a source anchor, and suppresses spoken-word highlights. Actual decoded audio time remains seekable. Selecting an interior source word requests fresh speech from that exact source into a bounded session overlay, preserving the saved passage; replay from its start needs no inference. A verified passage cannot be cropped or joined under its original verification claim. Word-synchronized playback resumes when a subsequent clip has valid word timings.
+
 Time-based navigation uses available audio timing and becomes approximate outside that range. The book progress slider represents source position, not an exact duration estimate. Following the spoken cursor and browsing display pages are separate states, allowing manual browsing without losing the playback position.
 
 ## Speech runtimes and lifecycle
@@ -42,6 +46,17 @@ There is no browser Qwen runtime in this version. Hosted choices appear only whe
 The model lifecycle distinguishes **Install** (download and verify required assets, then initialize), **Load** (initialize installed files), **Unload** (release the runtime, retain files), **Remove** (delete that model's installation), and **Cancel** where the operation supports it. **Installed** means files are available but the runtime is unloaded; **Ready** means the runtime is loaded, not that any listening unit is prepared.
 
 Browser installation happens within the app. Native Kokoro and Qwen use the same reader lifecycle controls after the companion has been bootstrapped separately; an entirely in-app native bootstrap is not implemented. The browser worker unloads after inactivity. The companion holds one selected TTS pipeline and uses explicit unloading; Qwen alignment can require an additional process. Native storage paths, shared dependencies retained after removal, and process limits are documented in the [companion README](../apps/companion/README.md).
+
+Native installers, download workers, inference workers and the opt-in Mac benchmark
+share an [owned-process layer](../apps/companion/owned_process.py). A native operation
+requires process observation and a harmless session/signal/reaping check before
+heavy work. The owner retains its original child until live group cleanup is
+observed, then consumes its exit status; a recorded numeric group ID alone cannot
+authorize a later signal. Unavailable observation is an error, never an empty group.
+The model manager retains unresolved ownership and its directory lock, reports
+non-ready state, and confirms cancellation only after cleanup. Explicit retries
+finish that cleanup before new work. Hardware identity fallback in the benchmark
+does not relax its separate measurement and process-control gates.
 
 ## Playback and preparation
 
@@ -68,5 +83,7 @@ Documents, reading positions, and bookmarks are local to the browser and site; t
 Local file parsing happens in the browser. Browser speech does not send passages to a speech server. Model installation downloads assets from the reader's host; developers prepare those assets using explicit, pinned upstream downloads. Serving weights from the same origin does not make the web server the inference runtime.
 
 Native and hosted narration send the selected passage to the configured service, not the original book file. Hosted narration can involve a third-party provider; credentials remain server-side. Companion requests follow an exact configured origin policy. The optional Node service can run beside the web app on a host that supports its process; the repository does not provision that infrastructure. Runtime-specific setup belongs in the app READMEs and [Contributing](../CONTRIBUTING.md).
+
+The serve-only Vite companion plugin declares the availability of `/bridge`; fresh native settings use that capability without inspecting the page's port. Production defaults to the standalone loopback companion. A separately persisted native address preserves saved and edited endpoints through hosted-mode switches. A process-observation refusal remains non-ready and directs the user to a normal supported local session; the reader does not relax process ownership or cleanup checks.
 
 Article import sends the requested URL to the web server and uses a DNS service for public-address checks. Preserve its URL, redirect, network, and size validation when changing the route. See [Security](../SECURITY.md) for service exposure and data boundaries. Development evidence can include document titles, source text, and generated audio; capture and review procedures are in [Testing](testing.md#capture-evidence).

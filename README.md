@@ -18,7 +18,9 @@ npm run setup
 npm run dev
 ```
 
-Open the local address printed by the development server. `setup` downloads pinned browser model assets and the full public _Alice's Adventures in Wonderland_ EPUB. Use that book or import a document to exercise fresh speech generation; the sample has no prerecorded narration. Initialize the selected browser model with Install/Load in the reader.
+Open the local address printed by the development server. `setup` downloads pinned browser model assets. Use the bundled public _Alice's Adventures in Wonderland_ PDF/excerpt or import a document to exercise fresh speech generation; samples have no prerecorded narration. Initialize the selected browser model with Install/Load in the reader.
+
+The full sample EPUB is optional (`npm run setup:samples`). Its upstream download has changed since the pinned fixture was recorded, so the downloader currently rejects those bytes. The reader disables that sample when the verified fixture is absent; importing your own EPUB still works. The checksum is retained.
 
 For smaller downloads, native Qwen/Kokoro, hosted speech, checks, and production builds, see [Contributing](CONTRIBUTING.md).
 

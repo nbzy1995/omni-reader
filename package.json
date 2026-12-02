@@ -18,16 +18,17 @@
     "build": "npm run build --workspace @omni-reader/web && npm run build --workspace @omni-reader/voice-server",
     "start": "npm run start --workspace @omni-reader/web",
     "assets": "npm run assets --workspace @omni-reader/web",
-    "setup": "npm run setup:models && npm run setup:samples",
+    "setup": "npm run setup:models",
     "setup:models": "python3 apps/web/scripts/fetch-browser-voices.py",
     "setup:frontend": "python3 apps/web/scripts/fetch-browser-voices.py --frontend-only",
     "setup:samples": "python3 apps/web/scripts/fetch-sample-epub.py",
     "test": "npm run test --workspaces --if-present",
     "test:companion": "python3 -B -m unittest discover -s apps/companion/tests -p 'test_*.py' -v",
+    "test:assets": "python3 -B -m unittest discover -s apps/web/scripts/tests -p 'test_*.py' -v",
     "typecheck": "npm run typecheck --workspace @omni-reader/web",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "npm run format:check && npm run typecheck && npm test && npm run test:companion && npm run build"
+    "check": "npm run format:check && npm run typecheck && npm test && npm run test:companion && npm run test:assets && npm run build"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

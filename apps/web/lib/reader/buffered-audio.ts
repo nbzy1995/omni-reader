@@ -209,17 +209,28 @@ export class BufferedAudio {
     if (!Number.isFinite(offset) || offset < 0 || offset >= buffer.duration)
       throw new Error('The selected audio position is outside its passage.');
     let firstSignal = offset;
-    const channel = buffer.getChannelData(0);
+    const channels = Array.from({ length: buffer.numberOfChannels || 1 }, (_, channel) =>
+      buffer.getChannelData(channel),
+    );
     const begin = Math.floor(offset * buffer.sampleRate);
     // This is measured PCM onset, not a fabricated word timer.
     let found = false;
-    for (let i = begin; i < channel.length; i++) {
-      if (Math.abs(channel[i]) > 0.0005) {
+    let nonzero = false;
+    for (let i = begin; i < channels[0].length; i++) {
+      let amplitude = 0;
+      for (const channel of channels) {
+        if (!Number.isFinite(channel[i]))
+          throw new Error('The voice returned non-finite PCM samples.');
+        amplitude = Math.max(amplitude, Math.abs(channel[i]));
+      }
+      if (amplitude > 0) nonzero = true;
+      if (!found && amplitude > 0.0005) {
         firstSignal = i / buffer.sampleRate;
         found = true;
-        break;
       }
     }
+    if (!nonzero)
+      throw new Error('The voice returned silent PCM for the selected source position.');
     if (!found) firstSignal = buffer.duration;
     if (!this.entries.length && startReserve && found) {
       const untilSignal = (firstSignal - offset) / this.rate;
@@ -324,7 +335,7 @@ export class BufferedAudio {
         : undefined,
       queuedSeconds,
       completed,
-      running: this.running,
+      running: this.running && this.context.state === 'running',
     };
   }
 

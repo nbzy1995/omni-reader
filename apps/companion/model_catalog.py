@@ -24,6 +24,9 @@ class ModelSpec:
 
 ALIGNER_REPOSITORY = 'Qwen/Qwen3-ForcedAligner-0.6B'
 ALIGNER_REVISION = 'c7cbfc2048c462b0d63a45797104fc9db3ad62b7'
+VERIFIER_REPOSITORY = 'openai/whisper-base.en'
+VERIFIER_REVISION = '911407f4214e0e1d82085af863093ec0b66f9cd6'
+VERIFIER_WEIGHTS_SHA256 = 'd4dd5542fd6a1d35639e21384238f3bfe6c557c849d392b5905d33ee29e71db5'
 MANAGER_SCHEMA = 1
 QWEN_VOICES = ('Ryan', 'Aiden', 'Vivian', 'Serena', 'Uncle_Fu', 'Dylan', 'Eric', 'Ono_Anna', 'Sohee')
 KOKORO_VOICES = ('af_heart', 'af_bella', 'af_nicole', 'am_michael', 'am_fenrir', 'bf_emma', 'bm_george')

@@ -74,5 +74,26 @@
       "sourceUrl": "https://pypi.org/pypi/spacy/3.8.7/json",
       "requiresPython": "<3.14,>=3.9"
     }
-  ]
+  ],
+  "recoveryVerifier": {
+    "repository": "openai/whisper-base.en",
+    "revision": "911407f4214e0e1d82085af863093ec0b66f9cd6",
+    "sourceUrl": "https://huggingface.co/openai/whisper-base.en/tree/911407f4214e0e1d82085af863093ec0b66f9cd6",
+    "weightsSha256": "d4dd5542fd6a1d35639e21384238f3bfe6c557c849d392b5905d33ee29e71db5",
+    "installedBytes": 294340404,
+    "precision": "float32",
+    "device": "cpu",
+    "purpose": "Independent no-prompt English ASR agreement check only for a recovered Qwen alignment",
+    "verifiedAt": "2026-12-01T03:26:24.438419+00:00",
+    "verificationScope": "Pinned files verified and production gate run on Linux CPU against fresh warmup, retained Alice audio and a word-excision negative control. This is not a target-Mac result or proof of universal source adherence.",
+    "existingTtsModelsChanged": false,
+    "newPythonDependencies": false,
+    "modelResidentBetweenChecks": false,
+    "automaticRecoveryLimits": {
+      "language": "English",
+      "audioSeconds": 30,
+      "generationTokens": 256,
+      "decodeBudgetSeconds": 60
+    }
+  }
 }

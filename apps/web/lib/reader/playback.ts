@@ -5,6 +5,14 @@ import { synthesize } from './provider';
 import { getBrowserVoiceIdentity, synthesizeBrowserVoice } from './browser-voice';
 import { BufferedAudio } from './buffered-audio';
 import { audioInfo } from './audio-cache';
+import { assertPcmSpeech, inspectPcm } from './audio-integrity';
+import { recordNarrationEvidence } from './playback-evidence';
+import {
+  mergeSourceAudioRanges,
+  sourceBufferState,
+  type SourceAudioRange,
+  type SourceBufferState,
+} from './source-buffer';
 import {
   preparedChapterKey,
   openPreparedChapter,
@@ -12,17 +20,22 @@ import {
   commitPreparedPart,
   readPreparedPart,
   validatePreparedChapter,
+  validatePreparedPassage,
   removePreparedDocument,
   refreshPreparedChapter,
   protectPreparedSessionRange,
+  preparedSessionRevision,
   type PreparedChapter,
   type PreparedChapterIdentity,
+  type PreparedPart,
 } from './prepared-audio';
 
 export type VoiceMode = 'browser' | 'hosted' | 'system' | 'bridge';
 export interface PlayerSettings {
   mode: VoiceMode;
   endpoint: string;
+  /** Remember the native address while a hosted provider uses /api/voice. */
+  nativeEndpoint?: string;
   model: string;
   voice: string;
   systemVoice: string;
@@ -34,6 +47,8 @@ export interface PlaybackState {
   status: 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'error';
   word: number;
   timing: string;
+  /** Passage fallback retains an anchor but provides no spoken-word cursor. */
+  timingGranularity?: 'word' | 'passage';
   elapsed: number;
   chapterElapsed?: number;
   startupMs?: number;
@@ -44,6 +59,10 @@ export interface PlaybackState {
   storageWarning?: string;
   performanceWarning?: string;
   error?: string;
+  buffer?: SourceBufferState;
+  /** Origin of the measured elapsed clock when an uncached prefix has no audio time. */
+  elapsedOriginWord?: number;
+  cacheRecovery?: { start: number; end: number; reason: string };
 }
 export interface PreparationState {
   status: 'idle' | 'preparing' | 'ready' | 'error';
@@ -68,6 +87,7 @@ export interface UnitPreparationState extends ReadingUnit {
   persisted: boolean;
   duration?: number;
   error?: string;
+  hasWordTiming?: boolean;
 }
 export interface PreparationQueueState {
   units: UnitPreparationState[];
@@ -135,6 +155,15 @@ export class ReaderPlayback {
   private preparationGeneration = 0;
   private prepared = new Map<string, PreparedChapter>();
   private preparedEpoch = 0;
+  private preparedRangesRevision = 0;
+  private bufferSavedRanges?: {
+    epoch: number;
+    revision: number;
+    session: number;
+    start: number;
+    end: number;
+    ranges: SourceAudioRange[];
+  };
   private playbackRevision?: string;
   private prepareState: PreparationState = { status: 'idle', section: 0, completed: 0, total: 0 };
   private clickedAt = 0;
@@ -151,7 +180,7 @@ export class ReaderPlayback {
   private cache = new Map<string, Chunk>();
   private pumpTask?: Promise<void>;
   private refillTimer?: ReturnType<typeof setTimeout>;
-  private generationSamples: { seconds: number; audioSeconds: number }[] = [];
+  private generationSamples: { seconds: number; audioSeconds: number; words: number }[] = [];
   private inferenceJobs: InferenceJob[] = [];
   private inferenceRunning = false;
   private units: ReadingUnit[] = [];
@@ -183,7 +212,65 @@ export class ReaderPlayback {
   }
   private emit(patch: Partial<PlaybackState>) {
     this.state = { ...this.state, ...patch };
+    this.state.buffer = this.bufferState();
     this.notify({ ...this.state });
+  }
+  private bufferState(): SourceBufferState | undefined {
+    if (!this.doc || !this.index.words.length) return;
+    const unit = readingUnitAt(this.units, this.state.word);
+    const bounds = unit ?? { start: 0, end: this.index.words.length };
+    const session = preparedSessionRevision();
+    let cached = this.bufferSavedRanges;
+    if (
+      !cached ||
+      cached.epoch !== this.preparedEpoch ||
+      cached.revision !== this.preparedRangesRevision ||
+      cached.session !== session ||
+      cached.start !== bounds.start ||
+      cached.end !== bounds.end
+    ) {
+      cached = {
+        epoch: this.preparedEpoch,
+        revision: this.preparedRangesRevision,
+        session,
+        start: bounds.start,
+        end: bounds.end,
+        ranges: mergeSourceAudioRanges(
+          [...this.prepared.values()].flatMap((chapter) => refreshPreparedChapter(chapter).parts),
+          bounds,
+        ),
+      };
+      this.bufferSavedRanges = cached;
+    }
+    return sourceBufferState({
+      bounds,
+      word: this.state.word,
+      decoded: [...this.queue.values()],
+      saved: cached.ranges,
+      savedNormalized: true,
+      pendingWord:
+        this.state.status === 'loading' && this.state.timing !== 'Audio suspended'
+          ? this.hasStarted && !this.queue.size
+            ? this.nextWord
+            : this.state.word
+          : undefined,
+      unavailable: this.settings.mode === 'system' || this.state.status === 'error',
+    });
+  }
+  private attachChapter(signature: string, chapter?: PreparedChapter) {
+    if (chapter) this.prepared.set(signature, chapter);
+    else this.prepared.delete(signature);
+    this.preparedRangesRevision++;
+  }
+  private recoveredPart(part: PreparedPart, error: unknown) {
+    this.emit({
+      cacheRecovery: {
+        start: part.start,
+        end: part.end,
+        reason: error instanceof Error ? error.message : String(error),
+      },
+      performanceWarning: `Rebuilding damaged saved audio for words ${part.start + 1}–${part.end}. Your source position is unchanged.`,
+    });
   }
 
   load(doc: ReadingDocument, index: DocumentIndex, word = 0) {
@@ -208,10 +295,13 @@ export class ReaderPlayback {
       word: Math.max(0, Math.min(word, index.words.length - 1)),
       status: 'idle',
       timing: 'Ready',
+      timingGranularity: 'word',
       elapsed: 0,
       chapterElapsed: undefined,
+      elapsedOriginWord: undefined,
       storageWarning: undefined,
       error: undefined,
+      cacheRecovery: undefined,
     });
   }
   configure(settings: Partial<PlayerSettings>) {
@@ -335,7 +425,10 @@ export class ReaderPlayback {
       try {
         await this.audio.resume();
         if (g !== this.generation) return;
-        this.emit({ status: 'playing', error: undefined });
+        this.emit({
+          status: this.audio.snapshot(false).running ? 'playing' : 'loading',
+          error: undefined,
+        });
         this.tick();
         this.ensurePump();
       } catch (error) {
@@ -367,10 +460,13 @@ export class ReaderPlayback {
       error: undefined,
       elapsed: 0,
       chapterElapsed: this.chapterTimeAtWord(target),
+      elapsedOriginWord:
+        this.chapterTimeAtWord(target) === undefined ? target : this.playbackUnit?.start,
       startupMs: undefined,
       bufferedSeconds: 0,
       underflows: 0,
       timing: 'Buffering…',
+      timingGranularity: 'word',
     });
     if (this.settings.mode === 'system') {
       this.speakSystem(target, g);
@@ -397,7 +493,12 @@ export class ReaderPlayback {
       this.playbackRevision = revision;
       await this.inspectChapter(section, signal, revision);
       if (g !== this.generation || !this.intentToPlay) return;
-      this.playbackOriginTime = this.chapterTimeAtWord(target) ?? 0;
+      const sourceTime = this.chapterTimeAtWord(target);
+      this.playbackOriginTime = sourceTime ?? 0;
+      this.emit({
+        chapterElapsed: sourceTime,
+        elapsedOriginWord: sourceTime === undefined ? target : this.playbackUnit?.start,
+      });
       this.nextPlaybackTime = this.playbackOriginTime;
       if (this.savedChapter(section)?.persisted === false)
         this.emit({
@@ -417,7 +518,7 @@ export class ReaderPlayback {
       await this.audio.resume();
       if (g !== this.generation) return;
       this.emit({
-        status: 'playing',
+        status: this.audio.snapshot(false).running ? 'playing' : 'loading',
         timing: this.current ? this.timingLabel(this.current) : 'Model word timing',
       });
       this.tick();
@@ -433,8 +534,13 @@ export class ReaderPlayback {
     this.emit({
       word: target,
       status: 'paused',
+      timingGranularity: 'word',
       elapsed: 0,
       chapterElapsed: this.chapterTimeAtWord(target),
+      elapsedOriginWord:
+        this.chapterTimeAtWord(target) === undefined
+          ? target
+          : readingUnitAt(this.units, target)?.start,
       error: undefined,
     });
     if (play) void this.play(target);
@@ -457,6 +563,15 @@ export class ReaderPlayback {
     );
     if (cursor >= 0) {
       const current = saved[cursor].part;
+      if (current.timing === 'verified-passage') {
+        // Exact second jumps are available only in the decoded clip above. No
+        // conversion of a passage's seconds into source words is possible.
+        this.emit({
+          performanceWarning:
+            'Word timing is unavailable for this passage. Play it to seek by audio time, or select a word to generate fresh audio.',
+        });
+        return;
+      }
       const range = getTextRange(this.doc!, this.index, current.start, current.end);
       const sourceWord = range.wordOffsets[this.state.word - current.start];
       let time = current.timings.find((t) => t.charEnd > (sourceWord?.start ?? 0))?.start ?? 0;
@@ -487,6 +602,11 @@ export class ReaderPlayback {
       }
       const part = saved[cursor].part,
         targetRange = getTextRange(this.doc!, this.index, part.start, part.end);
+      if (part.timing === 'verified-passage') {
+        this.seek(part.start, running);
+        this.emit({ performanceWarning: 'Moved to the start of a passage without word timing.' });
+        return;
+      }
       const timing = this.timingAt(part.timings, Math.max(0, Math.min(time, part.duration)));
       const selected = timing
         ? [...targetRange.wordOffsets].reverse().find((word) => word.start <= timing.charStart)
@@ -585,7 +705,7 @@ export class ReaderPlayback {
     if (!unit) return;
     if (word === unit.start) return 0;
     const prefix = this.unitProgress({ ...unit, end: word });
-    return prefix.ready ? prefix.duration : undefined;
+    return prefix.ready && prefix.durationKnown ? prefix.duration : undefined;
   }
 
   private playbackTimeAt(word: number): number {
@@ -665,7 +785,15 @@ export class ReaderPlayback {
     const key = await preparedChapterKey(identity);
     signal?.throwIfAborted();
     let chapter = await readPreparedChapter(key, signal);
-    if (chapter) chapter = await validatePreparedChapter(chapter, signal);
+    if (chapter)
+      chapter = await validatePreparedChapter(chapter, signal, (part, error) => {
+        if (
+          doc === this.doc &&
+          epoch === this.preparedEpoch &&
+          selectionKey(config) === selectionKey(this.settings)
+        )
+          this.recoveredPart(part, error);
+      });
     if (
       epoch !== this.preparedEpoch ||
       doc !== this.doc ||
@@ -675,8 +803,7 @@ export class ReaderPlayback {
     // An older inspection must not overwrite a chapter that preparation or
     // another successful inspection has attached while these reads awaited.
     if (this.prepared.get(signature) === priorAttachment) {
-      if (chapter) this.prepared.set(signature, chapter);
-      else this.prepared.delete(signature);
+      this.attachChapter(signature, chapter ?? undefined);
     }
     return chapter;
   }
@@ -704,7 +831,7 @@ export class ReaderPlayback {
         totalSections: 1,
         duration: this.chapterDuration(chapter),
         persisted: chapter.persisted !== false,
-        hasWordTiming: true,
+        hasWordTiming: chapter.parts.every((part) => part.timing !== 'verified-passage'),
       };
       this.prepareNotify({ ...this.prepareState });
     } catch {
@@ -715,7 +842,9 @@ export class ReaderPlayback {
     let completed = 0,
       duration = 0,
       cursor = unit.start,
-      persisted = true;
+      persisted = true,
+      hasWordTiming = true,
+      durationKnown = true;
     for (
       let section = this.index.words[unit.start]?.section ?? 0;
       section <= (this.index.words[unit.end - 1]?.section ?? -1);
@@ -727,6 +856,10 @@ export class ReaderPlayback {
         const start = Math.max(unit.start, part.start),
           end = Math.min(unit.end, part.end);
         if (end <= start) continue;
+        if (part.timing === 'verified-passage') {
+          hasWordTiming = false;
+          if (start !== part.start || end !== part.end) durationKnown = false;
+        }
         completed += end - start;
         if (part.storage === 'session') persisted = false;
         if (start <= cursor) cursor = Math.max(cursor, end);
@@ -746,8 +879,10 @@ export class ReaderPlayback {
       completed,
       total: unit.end - unit.start,
       duration,
+      durationKnown,
+      hasWordTiming,
       persisted,
-      ready: cursor >= unit.end,
+      ready: cursor >= unit.end && durationKnown,
     };
   }
   private updateUnitStates() {
@@ -768,11 +903,13 @@ export class ReaderPlayback {
       this.unitStates.set(id, {
         ...state,
         ...progress,
+        duration: progress.durationKnown ? progress.duration : undefined,
         status,
         error: progress.ready ? undefined : state.error,
       });
     }
     this.emitQueue();
+    this.emit({});
   }
   private emitQueue() {
     this.queueNotify({
@@ -803,7 +940,7 @@ export class ReaderPlayback {
       totalSections: states.length,
       duration: states.reduce((n, state) => n + (state.duration ?? 0), 0),
       persisted: states.every((state) => state.persisted),
-      hasWordTiming: true,
+      hasWordTiming: states.every((state) => state.hasWordTiming !== false),
       error: failure?.error,
     };
     this.prepareNotify({ ...this.prepareState });
@@ -867,6 +1004,7 @@ export class ReaderPlayback {
     if (!chapter) return false;
     const part = chapter.parts.find((item) => word >= item.start && word < item.end);
     if (!part) return false;
+    if (part.timing === 'verified-passage') return word === part.start && part.end <= unit.end;
     const range = getTextRange(this.doc, this.index, part.start, part.end),
       target = range.wordOffsets[word - part.start];
     if (!target) return false;
@@ -1078,10 +1216,12 @@ export class ReaderPlayback {
         signature = this.preparationIdentity(section);
       let chapter = await openPreparedChapter(this.identity(section, revision), signal);
       if (this.savedChapter(section)?.key !== chapter.key)
-        chapter = await validatePreparedChapter(chapter, signal);
+        chapter = await validatePreparedChapter(chapter, signal, (part, error) =>
+          this.recoveredPart(part, error),
+        );
       const cached = chapter.parts.find((part) => position >= part.start && position < part.end);
       if (cached) {
-        this.prepared.set(signature, chapter);
+        this.attachChapter(signature, chapter);
         return chapter;
       }
       // Re-check runtime identity only when inference is actually required. A
@@ -1095,7 +1235,7 @@ export class ReaderPlayback {
       )
         throw abortError();
       if (actual !== revision) {
-        this.prepared.delete(signature);
+        this.attachChapter(signature);
         throw new Error(
           'The selected model changed its runtime revision. Restart Play or preparation to use its current revision.',
         );
@@ -1164,16 +1304,6 @@ export class ReaderPlayback {
       if (whole.range.text.slice(charOffset, charOffset + range.text.length) !== range.text)
         throw new Error('The source changed during preparation. Reopen the book.');
       const seconds = (performance.now() - began) / 1000;
-      if (result.duration > 0) {
-        this.generationSamples.push({ seconds, audioSeconds: result.duration });
-        if (this.generationSamples.length > 6) this.generationSamples.shift();
-        this.emit({
-          generationRtf:
-            this.generationSamples.reduce((n, sample) => n + sample.seconds, 0) /
-            this.generationSamples.reduce((n, sample) => n + sample.audioSeconds, 0),
-          performanceWarning: undefined,
-        });
-      }
       chapter = await commitPreparedPart(
         chapter,
         {
@@ -1187,7 +1317,21 @@ export class ReaderPlayback {
         signal,
       );
       signal.throwIfAborted();
-      this.prepared.set(signature, chapter);
+      // Failed/silent output has no usable speech duration and must not improve
+      // the generation metric or steer the next refill budget.
+      this.generationSamples.push({
+        seconds,
+        audioSeconds: result.duration,
+        words: end - position,
+      });
+      if (this.generationSamples.length > 6) this.generationSamples.shift();
+      this.emit({
+        generationRtf:
+          this.generationSamples.reduce((n, sample) => n + sample.seconds, 0) /
+          this.generationSamples.reduce((n, sample) => n + sample.audioSeconds, 0),
+        performanceWarning: undefined,
+      });
+      this.attachChapter(signature, chapter);
       this.updateUnitStates();
       if (chapter.persisted === false)
         this.emit({
@@ -1230,7 +1374,7 @@ export class ReaderPlayback {
       chapter = await this.ensurePreparedPassage(
         start,
         this.playbackEnd,
-        this.hasStarted || start > this.playbackOrigin ? 45 : 16,
+        this.hasStarted || start > this.playbackOrigin ? this.refillWordBudget() : 16,
         this.playbackRevision,
         config,
         signal,
@@ -1243,17 +1387,38 @@ export class ReaderPlayback {
         cached.chapterKey === chapter.key &&
         start >= cached.start &&
         start < cached.end &&
-        cached.result.timings.some(
-          (timing) =>
-            timing.charEnd >
-            (cached.range.wordOffsets.find((word) => word.index === start)?.start ?? Infinity),
-        )
+        ((cached.result.timing === 'verified-passage' &&
+          start === cached.start &&
+          cached.end <= this.playbackEnd) ||
+          cached.result.timings.some(
+            (timing) =>
+              timing.charEnd >
+              (cached.range.wordOffsets.find((word) => word.index === start)?.start ?? Infinity),
+          ))
       )
         return cached;
     const part = chapter.parts.find((item) => start >= item.start && start < item.end);
     if (!part) throw new Error('A prepared source interval is missing. Prepare the chapter again.');
+    if (part.timing === 'verified-passage' && (start !== part.start || part.end > this.playbackEnd))
+      return this.generatePassageSeek(start, chapter, part, g);
     const result = await readPreparedPart(chapter, part, this.controller?.signal);
     if (g !== this.generation) throw abortError();
+    if (result.timing === 'verified-passage') {
+      const chunk: Chunk = {
+        start: part.start,
+        end: part.end,
+        range: getTextRange(this.doc, this.index, part.start, part.end),
+        result,
+        section,
+        chapterTime: chapter.parts
+          .slice(0, chapter.parts.indexOf(part))
+          .reduce((sum, item) => sum + item.duration, 0),
+        unitTime: this.playbackTimeAt(start),
+        chapterKey: chapter.key,
+      };
+      this.remember(chunk);
+      return chunk;
+    }
     const fullRange = getTextRange(this.doc, this.index, part.start, part.end),
       first = fullRange.wordOffsets[start - part.start];
     const exact = (word: { start: number; end: number }) =>
@@ -1337,12 +1502,132 @@ export class ReaderPlayback {
     this.remember(chunk);
     return chunk;
   }
+  private async generatePassageSeek(
+    start: number,
+    chapter: PreparedChapter,
+    part: PreparedPart,
+    g: number,
+  ): Promise<Chunk> {
+    const config = { ...this.settings },
+      signal = this.controller!.signal;
+    const doc = this.doc!,
+      index = this.index,
+      revision = chapter.synthesisIdentity;
+    let generated: Chunk | undefined;
+    await this.inference(10, signal, async () => {
+      signal.throwIfAborted();
+      if (
+        g !== this.generation ||
+        doc !== this.doc ||
+        selectionKey(config) !== selectionKey(this.settings)
+      )
+        throw abortError();
+      const actual = await this.synthesisIdentity(config, signal);
+      if (actual !== revision)
+        throw new Error(
+          'Load the same model to generate audio from this word. The saved passage has no word timing.',
+        );
+      let end = Math.min(part.end, this.playbackEnd, this.chunkEnd(start, 16));
+      let range = getTextRange(doc, index, start, end),
+        result: NarrationAudio;
+      const began = performance.now();
+      while (true) {
+        this.emit({ synthesisRequests: (this.state.synthesisRequests ?? 0) + 1 });
+        try {
+          result = await synthesize(
+            range.text,
+            {
+              endpoint: config.mode === 'hosted' ? '/api/voice' : config.endpoint,
+              model: config.model,
+              voice: config.voice,
+              instruction: config.instruction,
+            },
+            signal,
+          );
+          signal.throwIfAborted();
+          const runtime = JSON.parse(revision)[2] as string;
+          if (
+            config.mode === 'bridge' &&
+            runtime.startsWith('cadence-native-v1:') &&
+            result.synthesisIdentity !== runtime
+          )
+            throw new Error(
+              'The local model changed during preparation. No mismatched audio was saved.',
+            );
+          if (result.duration > 60 && end - start > 1) throw new Error('PREPARATION_PHRASE_LIMIT');
+          break;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (
+            end - start <= 1 ||
+            !/PREPARATION_PHRASE_LIMIT/.test(error instanceof Error ? error.message : String(error))
+          )
+            throw error;
+          end = Math.min(
+            part.end,
+            this.playbackEnd,
+            this.chunkEnd(start, Math.max(1, Math.floor((end - start) / 2))),
+          );
+          range = getTextRange(doc, index, start, end);
+        }
+      }
+      const { normalized } = await validatePreparedPassage(
+        { start, end, charOffset: 0, text: range.text, wordOffsets: range.wordOffsets, result },
+        signal,
+      );
+      if (
+        g !== this.generation ||
+        doc !== this.doc ||
+        selectionKey(config) !== selectionKey(this.settings)
+      )
+        throw abortError();
+      generated = {
+        start,
+        end,
+        range,
+        result: normalized,
+        section: index.words[start].section,
+        chapterTime: 0,
+        unitTime: this.nextPlaybackTime,
+        chapterKey: chapter.key,
+      };
+      this.generationSamples.push({
+        seconds: (performance.now() - began) / 1000,
+        audioSeconds: normalized.duration,
+        words: end - start,
+      });
+      if (this.generationSamples.length > 6) this.generationSamples.shift();
+      this.emit({
+        generationRtf:
+          this.generationSamples.reduce((sum, sample) => sum + sample.seconds, 0) /
+          this.generationSamples.reduce((sum, sample) => sum + sample.audioSeconds, 0),
+        performanceWarning: undefined,
+      });
+      this.remember(generated);
+      return chapter;
+    });
+    if (!generated || g !== this.generation) throw abortError();
+    return generated;
+  }
   private clearRefill() {
     if (this.refillTimer !== undefined) clearTimeout(this.refillTimer);
     this.refillTimer = undefined;
   }
   private bufferTarget() {
     return Math.min(30, 18 * this.settings.rate);
+  }
+  private refillWordBudget() {
+    const lead = (this.audio?.snapshot(false).queuedSeconds ?? 0) / this.settings.rate;
+    const samples = this.generationSamples;
+    const words = samples.reduce((sum, sample) => sum + sample.words, 0);
+    const seconds = samples.reduce((sum, sample) => sum + sample.seconds, 0);
+    if (!words || seconds <= 0) return 16;
+    // A 4-second first phrase must not immediately request a 13-second phrase.
+    // Fit the next inference to measured remaining audio, with a scheduling margin.
+    // A model slower than real time still reports an honest underrun; this does
+    // not fabricate capacity or change the selected voice, precision or speed.
+    if (lead <= 0) return 16;
+    return Math.max(6, Math.min(45, Math.floor((lead * 0.75 * words) / seconds)));
   }
   private scheduleRefill(lead: number) {
     if (this.refillTimer !== undefined) return;
@@ -1399,6 +1684,33 @@ export class ReaderPlayback {
         if (g !== this.generation || !this.intentToPlay) return;
         const buffer = await this.audio.decode(chunk.result.audio);
         if (g !== this.generation || !this.intentToPlay) return;
+        const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) =>
+          buffer.getChannelData(channel),
+        );
+        const pcm = inspectPcm(
+          {
+            frames: buffer.length,
+            channels: buffer.numberOfChannels,
+            sampleRate: buffer.sampleRate,
+            sample: (frame, channel) => channels[channel][frame],
+          },
+          chunk.range.text,
+          chunk.result.timings,
+        );
+        recordNarrationEvidence(
+          {
+            stage: 'decoded-playback',
+            sourceText: chunk.range.text,
+            sourceStart: chunk.start,
+            sourceEnd: chunk.end,
+            model: chunk.result.model,
+            timing: chunk.result.timing,
+            timings: chunk.result.timings,
+            pcm,
+          },
+          chunk.result.audio,
+        );
+        assertPcmSpeech(pcm, chunk.range.text);
         const sourceOffset =
           chunk.range.wordOffsets.find((word) => word.index === start)?.start ?? 0;
         const timing = chunk.result.timings.find((item) => item.charEnd > sourceOffset);
@@ -1415,7 +1727,10 @@ export class ReaderPlayback {
         protectPreparedSessionRange(this, this.doc?.id, this.nextWord, this.playbackEnd);
         if (firstOnly) break;
         if (!this.initializingAudio) {
-          this.emit({ status: 'playing', timing: this.timingLabel(chunk) });
+          this.emit({
+            status: this.audio.snapshot(false).running ? 'playing' : 'loading',
+            timing: this.timingLabel(chunk),
+          });
           this.tick();
         }
       }
@@ -1425,9 +1740,11 @@ export class ReaderPlayback {
     }
   }
   private timingLabel(chunk: Chunk) {
-    return chunk.result.timing === 'forced-alignment'
-      ? 'Forced-aligned words'
-      : 'Model word timing';
+    return chunk.result.timing === 'verified-passage'
+      ? 'Passage audio · no word timing'
+      : chunk.result.timing === 'forced-alignment'
+        ? 'Forced-aligned words'
+        : 'Model word timing';
   }
   private onAudioChange() {
     this.refresh();
@@ -1443,6 +1760,10 @@ export class ReaderPlayback {
       const time = snapshot.position.time,
         word = this.wordAt(current, time),
         patch: Partial<PlaybackState> = {};
+      const granularity = current.result.timing === 'verified-passage' ? 'passage' : 'word';
+      if (this.state.timingGranularity !== granularity) patch.timingGranularity = granularity;
+      if (this.state.timing !== this.timingLabel(current) && snapshot.running)
+        patch.timing = this.timingLabel(current);
       if (word !== this.state.word) patch.word = word;
       if (Math.abs(time - this.state.elapsed) > 0.08) patch.elapsed = time;
       const chapterElapsed = current.unitTime + time;
@@ -1453,7 +1774,7 @@ export class ReaderPlayback {
         patch.chapterElapsed = chapterElapsed;
       if (Math.abs(snapshot.queuedSeconds - (this.state.bufferedSeconds ?? 0)) > 0.2)
         patch.bufferedSeconds = snapshot.queuedSeconds;
-      if (snapshot.position.audible && this.intentToPlay) {
+      if (snapshot.position.audible && snapshot.running && this.intentToPlay) {
         if (this.state.startupMs === undefined)
           patch.startupMs = performance.now() - this.clickedAt;
         this.hasStarted = true;
@@ -1468,6 +1789,10 @@ export class ReaderPlayback {
         patch.status = 'playing';
         patch.timing = this.timingLabel(current);
       }
+      if (this.intentToPlay && !this.initializingAudio && !snapshot.running) {
+        patch.status = 'loading';
+        patch.timing = 'Audio suspended';
+      }
       if (Object.keys(patch).length) this.emit(patch);
     } else if (this.intentToPlay && !this.initializingAudio && this.settings.mode !== 'system') {
       if (this.nextWord >= this.playbackEnd && !this.pumpTask) {
@@ -1478,18 +1803,19 @@ export class ReaderPlayback {
         this.runInference();
         this.emit({
           status: 'ended',
+          timingGranularity: 'word',
           word: Math.max(0, this.playbackEnd - 1),
           bufferedSeconds: 0,
           chapterElapsed: this.nextPlaybackTime,
           timing: this.playbackEnd >= this.index.words.length ? 'Finished' : 'Section finished',
         });
         cancelAnimationFrame(this.frame);
-      } else if (this.hasStarted && !this.waitingForAudio) {
+      } else if (!this.waitingForAudio) {
         this.waitingForAudio = true;
         this.emit({
           status: 'loading',
           bufferedSeconds: 0,
-          underflows: (this.state.underflows ?? 0) + 1,
+          underflows: (this.state.underflows ?? 0) + (this.hasStarted ? 1 : 0),
           timing: 'Buffering…',
         });
       }

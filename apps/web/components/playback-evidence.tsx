@@ -6,7 +6,12 @@ import type {
   PreparationState,
   PreparationQueueState,
 } from '@/lib/reader/playback';
-import { recordPlaybackOutput } from '@/lib/reader/playback-evidence';
+import {
+  recordPlaybackOutput,
+  enableNarrationEvidence,
+  getNarrationEvidence,
+  getLastNarrationAudio,
+} from '@/lib/reader/playback-evidence';
 
 /** Explicitly development-only diagnostics; this component is gated by ?qa. */
 export function PlaybackEvidence({
@@ -59,11 +64,13 @@ export function PlaybackEvidence({
     if (entries.current.length > 12000) entries.current.shift();
   };
   useEffect(() => {
+    const releaseNarration = enableNarrationEvidence();
     sample();
     const timer = setInterval(sample, 5000);
     return () => {
       clearInterval(timer);
       capture.current?.stop();
+      releaseNarration();
     };
   }, []);
   useEffect(() => {
@@ -116,7 +123,14 @@ export function PlaybackEvidence({
       new Blob(
         [
           JSON.stringify(
-            { capturedAt: new Date().toISOString(), storage, observations: entries.current },
+            {
+              capturedAt: new Date().toISOString(),
+              storage,
+              observations: entries.current,
+              narration: getNarrationEvidence(),
+              evidenceLimits:
+                'PCM energy and source timing checks do not prove that the model pronounced every word. Compare the output recording with the exact source.',
+            },
             null,
             2,
           ),
@@ -127,6 +141,19 @@ export function PlaybackEvidence({
     const a = document.createElement('a');
     a.href = url;
     a.download = 'omni-reader-playback-observations.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const exportPassage = () => {
+    const audio = getLastNarrationAudio();
+    if (!audio) {
+      setError('No model PCM passage has been captured in this QA session.');
+      return;
+    }
+    const url = URL.createObjectURL(audio);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'omni-reader-last-passage.wav';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -146,7 +173,7 @@ export function PlaybackEvidence({
       <button
         className="connect-button"
         onClick={record}
-        disabled={!recording && !['playing', 'paused'].includes(state.status)}
+        disabled={!recording && !['loading', 'playing', 'paused'].includes(state.status)}
       >
         {recording ? 'Stop recording' : 'Record output'}
       </button>
@@ -160,6 +187,9 @@ export function PlaybackEvidence({
       )}
       <button className="connect-button" onClick={exportReport}>
         Export observations
+      </button>
+      <button className="connect-button" onClick={exportPassage}>
+        Export last PCM passage
       </button>
       {error && <p role="alert">{error}</p>}
     </details>

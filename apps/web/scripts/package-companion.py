@@ -5,11 +5,11 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    'README.md', 'bridge.py', 'aligner.py', 'speech_engine.py',
-    'model_catalog.py', 'model_manager.py', 'native_runtime.py',
+    'README.md', 'bridge.py', 'aligner.py', 'speech_engine.py', 'speech_adherence.py',
+    'model_catalog.py', 'model_manager.py', 'native_runtime.py', 'owned_process.py', 'diagnostics.py',
     'managed_worker.py', 'stdio_worker.py', 'model-provenance.json',
     'requirements.txt', 'requirements-kokoro.txt', 'requirements-qwen.txt',
-    'requirements-aligner.txt', 'start-mac.command',
+    'requirements-aligner.txt', 'start-mac.command', 'bootstrap.py',
 )
 
 

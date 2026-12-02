@@ -17,6 +17,38 @@ export function ModelControls({
   const allowed = (action: Exclude<ModelAction, 'retry'>) => state.capabilities?.[action] !== false;
   const canRemove = state.capabilities?.remove === true || (!!state.installed && allowed('remove'));
   const retryTarget = state.retryAction || (state.installed ? 'load' : 'install');
+  const stages: Record<string, string> = {
+    dependencies: 'Installing dependencies',
+    downloading: 'Downloading',
+    verifying: 'Verifying',
+    initializing: 'Loading model',
+    warming: 'Checking speech',
+    alignment: 'Checking word timing',
+    cancelling: 'Stopping',
+  };
+  const phaseLabel =
+    state.phase === 'alignment' && state.component === 'verifier'
+      ? 'Checking speech'
+      : state.phase === 'alignment' && state.alignmentRetry
+        ? `Alignment retry ${state.alignmentRetry.attempt}/${state.alignmentRetry.maxAttempts}`
+        : state.phase
+          ? stages[state.phase]
+          : undefined;
+  const component =
+    state.component === 'aligner'
+      ? 'alignment'
+      : state.component === 'tts'
+        ? 'speech'
+        : state.component === 'verifier'
+          ? 'speech verification'
+          : undefined;
+  const count =
+    state.counts?.unit === 'files'
+      ? `${state.counts.completed}/${state.counts.total} files`
+      : undefined;
+  const phaseProgress = phaseLabel
+    ? `${phaseLabel}${component && !['warming', 'alignment'].includes(state.phase || '') ? ` · ${component}` : ''}${count ? ` · ${count}` : '…'}`
+    : undefined;
   const workingLabel =
     state.status === 'checking'
       ? 'Checking…'
@@ -26,11 +58,12 @@ export function ModelControls({
           ? 'Unloading…'
           : state.action === 'cancel'
             ? 'Stopping…'
-            : state.status === 'loading'
-              ? 'Loading…'
-              : state.indeterminate
-                ? 'Installing…'
-                : `Installing · ${Math.round(state.progress)}%`;
+            : phaseProgress ||
+              (state.status === 'loading'
+                ? 'Loading…'
+                : state.indeterminate
+                  ? 'Installing…'
+                  : `Installing · ${Math.round(state.progress)}%`);
   return (
     <div
       className="model-install"
@@ -53,7 +86,8 @@ export function ModelControls({
             <>
               <progress
                 aria-label={
-                  state.action === 'remove'
+                  phaseLabel ||
+                  (state.action === 'remove'
                     ? 'Removing model'
                     : state.action === 'unload'
                       ? 'Unloading model'
@@ -61,8 +95,9 @@ export function ModelControls({
                         ? 'Stopping model job'
                         : state.status === 'loading'
                           ? 'Loading model'
-                          : 'Installing model'
+                          : 'Installing model')
                 }
+                aria-valuetext={count}
                 max={100}
                 value={
                   state.status === 'installing' && !state.indeterminate ? state.progress : undefined
@@ -83,6 +118,7 @@ export function ModelControls({
           <span className="model-ready" role="status">
             <CheckCircle2 size={15} />
             {state.persistent === false ? 'Ready · this session' : 'Ready'}
+            {state.warmupTiming === 'verified-passage' ? ' · warmup has no word timing' : ''}
           </span>
           <div className="model-actions">
             <button disabled={!allowed('unload')} onClick={() => onAction('unload')}>
@@ -143,6 +179,37 @@ export function ModelControls({
           {state.error}
         </p>
       )}
+      {state.failure?.code === 'PROCESS_OBSERVATION_UNAVAILABLE' && (
+        <p className="connection-result">
+          Run the local companion in a normal supported Terminal session. Enter its address in
+          Runtime settings, then check the connection. Process observation is required for safe
+          cleanup.
+        </p>
+      )}
+      {state.failure &&
+        (state.failure.code || state.failure.phase || state.failure.diagnostics) && (
+          <details className="model-failure-details">
+            <summary>Failure details</summary>
+            <pre
+              style={{
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                maxHeight: '12rem',
+                overflow: 'auto',
+              }}
+            >
+              {[
+                [state.failure.phase, state.failure.component, state.failure.code]
+                  .filter(Boolean)
+                  .join(' · '),
+                state.failure.python ? `Python ${state.failure.python}` : undefined,
+                state.failure.diagnostics,
+              ]
+                .filter(Boolean)
+                .join('\n')}
+            </pre>
+          </details>
+        )}
     </div>
   );
 }

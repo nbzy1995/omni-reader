@@ -18,14 +18,16 @@ npm run setup
 npm run dev
 ```
 
-Open the URL printed by the development server, normally `http://127.0.0.1:5173`. `setup` explicitly downloads the browser speech assets and the full sample EPUB. Downloaders verify pinned sizes and hashes and reject mismatches.
+Open the URL printed by the development server, normally `http://127.0.0.1:5173`. `setup` explicitly downloads the browser speech assets. Downloaders verify pinned sizes and hashes and reject mismatches. The included PDF and excerpt require no additional book download.
 
 | Command                  | Downloads                                                 |
 | ------------------------ | --------------------------------------------------------- |
 | `npm run setup:frontend` | Pronunciation frontend data used by tests; no TTS weights |
 | `npm run setup:models`   | Browser models, voices, and frontend assets               |
 | `npm run setup:samples`  | Full public _Alice's Adventures in Wonderland_ EPUB       |
-| `npm run setup`          | Browser model assets and sample EPUB                      |
+| `npm run setup`          | Browser model assets; alias of `setup:models`             |
+
+The optional EPUB's upstream bytes no longer match its pinned size/hash. Until a reviewed replacement is pinned, `setup:samples` fails with the exact integrity error and preserves an existing file. Build/dev commands generate `/samples/availability.json` by verifying local files, so Sample EPUB is disabled when the exact fixture is absent. EPUB import remains available. Do not replace the checksum merely to make onboarding succeed.
 
 The web workspace's asset/build commands generate runtime bundles and other build assets. Browser weights served by the development site still need to be installed/loaded in the reader tab. These commands do not install native Qwen or start the Python companion.
 
@@ -52,7 +54,7 @@ This installs no speech weights. Companion tests exercise lifecycle and protocol
 
 Optional book integration tests read `CADENCE_EPUB_PATH`. Set it to an EPUB you can use locally; keep the book outside the repository and its private text out of public evidence.
 
-With these prerequisites available, `npm run check` runs formatting, TypeScript, JavaScript tests, companion tests, and builds.
+With these prerequisites available, `npm run check` runs formatting, TypeScript, JavaScript tests, companion and asset integrity tests, and builds.
 
 | Command                  | Purpose                                                      |
 | ------------------------ | ------------------------------------------------------------ |
@@ -62,6 +64,7 @@ With these prerequisites available, `npm run check` runs formatting, TypeScript,
 | `npm run typecheck`      | Check web TypeScript                                         |
 | `npm test`               | Run JavaScript workspace tests                               |
 | `npm run test:companion` | Run Python companion tests                                   |
+| `npm run test:assets`    | Check optional fixture integrity and availability            |
 | `npm run format`         | Format maintained source and docs                            |
 | `npm run format:check`   | Check formatting without changing files                      |
 | `npm run check`          | Run the complete local gate                                  |
@@ -81,7 +84,7 @@ npm run build
 npm run start
 ```
 
-The built Node web server normally listens on `http://127.0.0.1:3000`; use the printed address if configuration differs. Fetch browser models and the full sample with the relevant setup commands before testing those features. A build does not download missing large assets.
+The built Node web server normally listens on `http://127.0.0.1:3000`; use the printed address if configuration differs. Fetch browser models with the setup command before testing them. A build does not download missing large assets. The sample EPUB remains optional and requires the exact verified fixture.
 
 Keep deployment credentials in the deployment environment or ignored local environment files. Publishing source does not configure a production deployment, private vulnerability reporting, or repository branch protection.
 

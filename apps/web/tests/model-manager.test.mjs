@@ -27,6 +27,135 @@ const job = (model, action, id = `job-${action}`) => ({
   cancellable: action === 'install' || action === 'load',
 });
 
+test('native failure preserves exact stage, component and bounded diagnostics for retry', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      state(settings.model, 'error', {
+        progress: { phase: 'failed', component: 'aligner' },
+        error: {
+          code: 'DEPENDENCY_INSTALL_FAILED',
+          message: 'No matching distribution.',
+          phase: 'dependencies',
+          component: 'aligner',
+          diagnostics: 'ERROR: fixture wheel',
+          environment: { python: '3.12.14' },
+        },
+      }),
+    ),
+  );
+  const manager = new NativeModelManager(),
+    events = [];
+  await manager.inspect(settings, (value) => events.push(value));
+  const result = events.at(-1);
+  assert.equal(result.status, 'error');
+  assert.equal(result.phase, 'failed');
+  assert.equal(result.failure.phase, 'dependencies');
+  assert.equal(result.failure.component, 'aligner');
+  assert.equal(result.failure.python, '3.12.14');
+  assert.equal(result.failure.diagnostics, 'ERROR: fixture wheel');
+  assert.equal(result.indeterminate, true);
+  manager.detach();
+});
+
+test('HTTP process-control failures retain exact diagnostics and never imply readiness or retry an install on inspection', async (t) => {
+  const calls = [];
+  let denied = true;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET' });
+    return denied
+      ? Response.json(
+          {
+            error: {
+              code: 'PROCESS_OBSERVATION_UNAVAILABLE',
+              message: 'Process observation is unavailable: [Errno 1] Operation not permitted.',
+              phase: 'process-control',
+              component: 'process-owner',
+              diagnostics: 'ps exited with EPERM',
+            },
+          },
+          { status: 503 },
+        )
+      : Response.json(state(settings.model, 'not-installed'));
+  });
+  const manager = new NativeModelManager(),
+    events = [];
+  await manager.inspect({ ...settings, endpoint: '/bridge' }, (value) => events.push(value));
+  const result = events.at(-1);
+  assert.equal(result.status, 'unavailable');
+  assert.equal(
+    result.error,
+    'Process observation is unavailable: [Errno 1] Operation not permitted.',
+  );
+  assert.deepEqual(result.failure, {
+    code: 'PROCESS_OBSERVATION_UNAVAILABLE',
+    phase: 'process-control',
+    component: 'process-owner',
+    diagnostics: 'ps exited with EPERM',
+    python: undefined,
+  });
+  assert.equal(result.retryAction, undefined);
+  denied = false;
+  await manager.act('retry');
+  assert.equal(events.at(-1).status, 'not-installed');
+  assert.equal(events.at(-1).failure, undefined);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => call.method === 'GET' && call.url.startsWith('/bridge/')));
+  manager.detach();
+});
+
+test('native recovery attempt count is retained without claiming a buffering or duration percent', async (t) => {
+  let polls = 0;
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      ++polls === 1
+        ? state(settings.model, 'loading', {
+            progress: { phase: 'alignment', component: 'aligner', attempt: 2, maxAttempts: 3 },
+          })
+        : state(settings.model, 'ready'),
+    ),
+  );
+  const manager = new NativeModelManager(),
+    events = [];
+  await manager.inspect(settings, (value) => events.push(value));
+  const retry = events.find((item) => item.alignmentRetry);
+  assert.deepEqual(retry.alignmentRetry, { attempt: 2, maxAttempts: 3 });
+  assert.equal(retry.indeterminate, true);
+  manager.detach();
+});
+
+test('Retry after a runtime architecture or verifier asset failure repairs Install instead of looping Load', async (t) => {
+  for (const code of ['RUNTIME_PYTHON_UNSUPPORTED', 'VERIFIER_UNAVAILABLE']) {
+    const calls = [];
+    const request = t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+      if (init.method === 'POST') calls.push(url);
+      return Response.json(
+        url.endsWith('/install')
+          ? state(settings.model, 'ready')
+          : state(settings.model, 'error', {
+              installed: true,
+              error: {
+                code,
+                message: 'Fixture requires reinstall.',
+                phase: 'alignment',
+                component: 'verifier',
+              },
+              capabilities: { install: true, load: true },
+            }),
+      );
+    });
+    const manager = new NativeModelManager(),
+      events = [];
+    await manager.inspect(settings, (value) => events.push(value));
+    await manager.act('load');
+    assert.equal(events.at(-1).retryAction, 'install');
+    await manager.act('retry');
+    assert.ok(calls.at(-1).endsWith('/install'));
+    assert.equal(events.at(-1).status, 'ready');
+    manager.detach();
+    request.mock.restore();
+  }
+});
+
 test('native Install polls real progress and becomes Ready only after runtime readiness', async (t) => {
   const calls = [],
     events = [];
@@ -433,5 +562,20 @@ test('a delayed old runtime cleanup cannot block or unload an explicitly selecte
     false,
   );
   assert.equal(events.at(-1).status, 'ready');
+  manager.detach();
+});
+
+test('native readiness preserves the actual warmup timing mode without carrying it across unload', async (t) => {
+  let phase = 'ready';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(state(settings.model, phase, { warmupTiming: 'verified-passage' })),
+  );
+  const manager = new NativeModelManager(),
+    events = [];
+  await manager.inspect(settings, (value) => events.push(value));
+  assert.equal(events.at(-1).warmupTiming, 'verified-passage');
+  phase = 'installed';
+  await manager.inspect(settings, (value) => events.push(value));
+  assert.equal(events.at(-1).warmupTiming, undefined);
   manager.detach();
 });
